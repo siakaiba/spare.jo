@@ -361,7 +361,7 @@
         </div>
     </div>
 
-    <!-- Company Details & Inventory Modal -->
+    <!-- Company Details & Inventory Modal (Admin Console) -->
     <div id="company-inventory-modal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-3 md:p-5" style="display: none;">
         <div class="animate-modal-pop custom-card border border-amber-500/40 rounded-2xl p-5 md:p-6 max-w-[96vw] w-full shadow-2xl relative flex flex-col max-h-[90vh] space-y-4">
             <button onclick="closeCompanyInventoryModal()" class="absolute top-4 end-4 text-gray-400 hover:text-white text-sm cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
@@ -444,12 +444,16 @@
                 </table>
             </div>
 
-            <!-- Footer with Total Inventory Value -->
+            <!-- Footer with Total Inventory & Total Inventory Value -->
             <div class="pt-2.5 border-t border-blue-900/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 shrink-0">
                 <div class="text-[11px] text-gray-400">
                     <i class="fa-solid fa-cloud-arrow-up text-emerald-400 me-1"></i>Every edit, CSV upload, or clear action syncs automatically to Firestore's <code class="text-emerald-400">spare_parts</code> collection.
                 </div>
-                <div class="flex items-center space-x-4 rtl:space-x-reverse">
+                <div class="flex flex-wrap items-center gap-2.5">
+                    <div class="px-4 py-1.5 rounded-xl bg-blue-500/10 border border-blue-500/40 flex items-center space-x-2 rtl:space-x-reverse">
+                        <span class="text-xs font-bold text-gray-300">Total Inventory:</span>
+                        <span id="comp-inv-total-qty" class="text-sm md:text-base font-black text-blue-400 font-mono">0 items</span>
+                    </div>
                     <div class="px-4 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/40 flex items-center space-x-2 rtl:space-x-reverse">
                         <span class="text-xs font-bold text-gray-300">Total Inventory Value:</span>
                         <span id="comp-inv-grand-total" class="text-sm md:text-base font-black text-emerald-400 font-mono">0.00 JOD</span>
@@ -754,10 +758,10 @@
                         try {
                             const docSnap = await db.collection('users').doc(user.uid).get();
                             loggedInUser = docSnap.exists
-                                ? docSnap.data()
-                                : { email: user.email, firstName: user.email.split('@')[0], lastName: '', verified: false, verificationStatus: 'pending' };
+                                ? { id: user.uid, uid: user.uid, ...docSnap.data() }
+                                : { id: user.uid, uid: user.uid, email: user.email, firstName: user.email.split('@')[0], lastName: '', verified: false, verificationStatus: 'pending' };
                         } catch (e) {
-                            loggedInUser = { email: user.email, firstName: user.email.split('@')[0], lastName: '', verified: false, verificationStatus: 'pending' };
+                            loggedInUser = { id: user.uid, uid: user.uid, email: user.email, firstName: user.email.split('@')[0], lastName: '', verified: false, verificationStatus: 'pending' };
                         }
                         startPresenceTracking(user.uid);
                     } else {
@@ -765,6 +769,7 @@
                         loggedInUser = null;
                     }
                     updateProfileButtonUI();
+                    if (currentView === 'profile') showUserProfileView();
                 });
             } catch (e) {
                 console.warn('Firebase init deferred:', e);
@@ -808,7 +813,7 @@
         function setMainContainerLayout(mode) {
             const main = document.getElementById('main-content');
             if (!main) return;
-            main.className = mode === 'admin'
+            main.className = (mode === 'admin' || mode === 'company-profile')
                 ? "flex-1 flex flex-col justify-start px-4 md:px-6 py-3 w-full h-full overflow-y-auto"
                 : "flex-1 flex flex-col justify-center px-4 md:px-10 max-w-7xl mx-auto w-full space-y-2 md:space-y-1.5 py-4 md:py-0 overflow-y-auto";
         }
@@ -984,6 +989,13 @@
                     adminUsersCache[idx].crDocumentData = base64Data;
                     adminUsersCache[idx].updatedAt = nowIso;
                 }
+                const currentLoggedUid = loggedInUser?.id || loggedInUser?.uid || auth?.currentUser?.uid;
+                if (loggedInUser && currentLoggedUid === userId) {
+                    loggedInUser.crDocumentName = file.name;
+                    loggedInUser.crDocumentData = base64Data;
+                    loggedInUser.updatedAt = nowIso;
+                    if (currentView === 'profile') renderCompanyProfileInfoGrid(loggedInUser);
+                }
                 updateAdminAlertsUI();
                 filterAdminUsersTable();
                 if (document.getElementById('cr-certificates-modal')?.style.display === 'flex') renderCrCertificatesTable();
@@ -1043,11 +1055,14 @@
         function closeCrCertificatesModal() { document.getElementById('cr-certificates-modal').style.display = 'none'; }
 
         function downloadCompanyCrDocument(userId) {
-            const userObj = adminUsersCache.find(u => u.id === userId);
+            const currentLoggedUid = loggedInUser?.id || loggedInUser?.uid || auth?.currentUser?.uid;
+            const userObj = (loggedInUser && currentLoggedUid === userId)
+                ? loggedInUser
+                : adminUsersCache.find(u => u.id === userId);
             if (!userObj || !userObj.crDocumentData) return;
             const link = document.createElement('a');
             link.href = userObj.crDocumentData;
-            link.download = userObj.crDocumentName || `CR_${userObj.crNumber || userObj.id}.pdf`;
+            link.download = userObj.crDocumentName || `CR_${userObj.crNumber || userObj.id || 'Certificate'}.pdf`;
             document.body.appendChild(link); link.click(); document.body.removeChild(link);
         }
 
@@ -1160,7 +1175,7 @@
         }
 
         // ==========================================
-        // COMPANY DETAILS & INVENTORY MODAL LOGIC
+        // COMPANY DETAILS & INVENTORY MANAGEMENT LOGIC
         // ==========================================
         const COMPANY_INVENTORY_CSV_HEADERS = [
             'Company Name',
@@ -1193,40 +1208,62 @@
             return companyObj.inventory;
         }
 
-        function renderCompanyInventoryInfoGrid(companyObj) {
-            const grid = document.getElementById('comp-inv-info-grid');
+        function getCompanyTargetById(companyId) {
+            const currentLoggedUid = loggedInUser?.id || loggedInUser?.uid || auth?.currentUser?.uid;
+            if (loggedInUser && (currentLoggedUid === companyId || (!currentLoggedUid && companyId === 'self_company'))) {
+                if (!loggedInUser.id) loggedInUser.id = currentLoggedUid || 'self_company';
+                return loggedInUser;
+            }
+            return adminUsersCache.find(u => u.id === companyId) || null;
+        }
+
+        function renderCompanyInventoryInfoGrid(companyObj, targetElementId = 'comp-inv-info-grid', allowCrSelfManage = false) {
+            const grid = document.getElementById(targetElementId);
             if (!grid || !companyObj) return;
             const companyName = `${companyObj.firstName || ''} ${companyObj.lastName || ''}`.trim() || 'Unnamed Company';
+            const companyUid = companyObj.id || companyObj.uid || auth?.currentUser?.uid || 'self_company';
             const validityState = getCrValidityState(companyObj.crValidity);
             const validityColor = validityState === 'expired' ? 'text-red-400' : (validityState === 'valid' ? 'text-emerald-400' : 'text-gray-400');
             const hasDoc = Boolean(companyObj.crDocumentData);
 
+            const crActionButtons = allowCrSelfManage
+                ? `${hasDoc ? `<button type="button" onclick="downloadCompanyCrDocument('${companyUid}')" title="Download CR Certificate" class="text-emerald-400 hover:text-emerald-300 cursor-pointer shrink-0"><i class="fa-solid fa-download text-[11px]"></i></button>` : ''}
+                   <button type="button" onclick="triggerAdminCrFileUpload('${companyUid}')" title="${hasDoc ? 'Replace CR Certificate' : 'Upload CR Certificate'}" class="text-amber-400 hover:text-amber-300 cursor-pointer shrink-0"><i class="fa-solid fa-upload text-[11px]"></i></button>`
+                : '';
+
             grid.innerHTML = `
                 <div class="space-y-0.5">
-                    <div class="text-[10px] text-gray-400 uppercase font-semibold">Company Name</div>
+                    <div class="text-[10px] text-gray-400 uppercase font-semibold" data-en="Company Name" data-ar="اسم الشركة">Company Name</div>
                     <div class="font-bold text-white truncate" title="${escapeHtmlAttr(companyName)}">${escapeHtmlAttr(companyName)}</div>
                 </div>
                 <div class="space-y-0.5">
-                    <div class="text-[10px] text-gray-400 uppercase font-semibold">Email Address</div>
+                    <div class="text-[10px] text-gray-400 uppercase font-semibold" data-en="Email Address" data-ar="البريد الإلكتروني">Email Address</div>
                     <div class="truncate">${companyObj.email ? `<a href="mailto:${encodeURIComponent(companyObj.email)}" class="text-blue-400 hover:underline font-medium">${escapeHtmlAttr(companyObj.email)}</a>` : '<span class="text-gray-500">N/A</span>'}</div>
                 </div>
                 <div class="space-y-0.5">
-                    <div class="text-[10px] text-gray-400 uppercase font-semibold">Phone Number</div>
+                    <div class="text-[10px] text-gray-400 uppercase font-semibold" data-en="Phone Number" data-ar="رقم الهاتف">Phone Number</div>
                     <div class="font-mono text-gray-200 font-semibold">${escapeHtmlAttr(companyObj.phone || 'N/A')}</div>
                 </div>
                 <div class="space-y-0.5">
-                    <div class="text-[10px] text-gray-400 uppercase font-semibold">CR Number</div>
+                    <div class="text-[10px] text-gray-400 uppercase font-semibold" data-en="CR Number" data-ar="رقم السجل التجاري">CR Number</div>
                     <div class="font-mono text-amber-400 font-bold">${escapeHtmlAttr(companyObj.crNumber || 'Not Provided')}</div>
                 </div>
                 <div class="space-y-0.5">
-                    <div class="text-[10px] text-gray-400 uppercase font-semibold">CR Validity</div>
+                    <div class="text-[10px] text-gray-400 uppercase font-semibold" data-en="CR Validity" data-ar="صلاحية السجل التجاري">CR Validity</div>
                     <div class="font-mono font-bold ${validityColor}">${escapeHtmlAttr(companyObj.crValidity || 'Not Set')}</div>
                 </div>
                 <div class="space-y-0.5">
-                    <div class="text-[10px] text-gray-400 uppercase font-semibold">CR Certificate</div>
-                    <div>${hasDoc ? `<button type="button" onclick="viewCompanyCrDocument('${companyObj.id}')" class="text-blue-400 hover:underline font-semibold cursor-pointer truncate max-w-full inline-flex items-center gap-1"><i class="fa-solid fa-file-lines text-[10px]"></i><span class="truncate">${escapeHtmlAttr(companyObj.crDocumentName || 'View CR')}</span></button>` : '<span class="text-gray-500 italic">Not Uploaded</span>'}</div>
+                    <div class="text-[10px] text-gray-400 uppercase font-semibold" data-en="CR Certificate" data-ar="شهادة السجل التجاري">CR Certificate</div>
+                    <div class="flex items-center space-x-2 rtl:space-x-reverse">
+                        ${hasDoc ? `<button type="button" onclick="viewCompanyCrDocument('${companyUid}')" class="text-blue-400 hover:underline font-semibold cursor-pointer truncate max-w-[160px] inline-flex items-center gap-1"><i class="fa-solid fa-file-lines text-[10px] shrink-0"></i><span class="truncate">${escapeHtmlAttr(companyObj.crDocumentName || 'View CR')}</span></button>` : '<span class="text-gray-500 italic">Not Uploaded</span>'}
+                        ${crActionButtons}
+                    </div>
                 </div>
             `;
+        }
+
+        function renderCompanyProfileInfoGrid(companyObj) {
+            renderCompanyInventoryInfoGrid(companyObj, 'company-profile-info-grid', true);
         }
 
         function openCompanyInventoryModal(userId) {
@@ -1246,31 +1283,45 @@
             const searchInput = document.getElementById('comp-inv-search-input');
             if (searchInput) searchInput.value = '';
 
-            renderCompanyInventoryInfoGrid(companyObj);
+            renderCompanyInventoryInfoGrid(companyObj, 'comp-inv-info-grid', false);
             renderCompanyInventoryTable();
             document.getElementById('company-inventory-modal').style.display = 'flex';
         }
 
         function closeCompanyInventoryModal() {
             document.getElementById('company-inventory-modal').style.display = 'none';
-            activeInventoryCompanyId = null;
+            if (currentView !== 'profile') {
+                activeInventoryCompanyId = null;
+            }
         }
 
         async function persistCompanyInventory(companyObj) {
             if (!companyObj) return;
             const companyName = `${companyObj.firstName || ''} ${companyObj.lastName || ''}`.trim() || 'Unnamed Company';
+            const companyId = companyObj.id || companyObj.uid || auth?.currentUser?.uid || 'self_company';
             const items = Array.isArray(companyObj.inventory) ? companyObj.inventory : [];
             const nowIso = new Date().toISOString();
 
-            adminPartsCache = adminPartsCache.filter(p => p.companyId !== companyObj.id);
+            const currentLoggedUid = loggedInUser?.id || loggedInUser?.uid || auth?.currentUser?.uid;
+            if (loggedInUser && (currentLoggedUid === companyId || companyObj === loggedInUser)) {
+                loggedInUser.inventory = items;
+                loggedInUser.updatedAt = nowIso;
+            }
+            const cacheIdx = adminUsersCache.findIndex(u => u.id === companyId);
+            if (cacheIdx !== -1) {
+                adminUsersCache[cacheIdx].inventory = items;
+                adminUsersCache[cacheIdx].updatedAt = nowIso;
+            }
+
+            adminPartsCache = adminPartsCache.filter(p => p.companyId !== companyId);
             const normalizedDocs = items.map((item, idx) => {
                 const safePartId = (item.partId || `PRT-${String(idx + 1).padStart(4, '0')}`).replace(/[^a-zA-Z0-9_-]/g, '_');
-                const docId = `${companyObj.id}_${safePartId}_${idx}`;
+                const docId = `${companyId}_${safePartId}_${idx}`;
                 const unitPriceJOD = parseNumericValue(item.unitPriceJOD);
                 const stockQty = parseNumericValue(item.stockQty);
                 return {
                     id: docId,
-                    companyId: companyObj.id,
+                    companyId: companyId,
                     companyName: item.companyName || companyName,
                     companyEmail: companyObj.email || '',
                     companyPhone: companyObj.phone || '',
@@ -1295,14 +1346,14 @@
             updateAdminPartsKPIs();
             if (isAdminChartsVisible) renderAdminPieCharts();
 
-            if (db) {
+            if (db && companyId && companyId !== 'self_company') {
                 try {
-                    await db.collection('users').doc(companyObj.id).update({
+                    await db.collection('users').doc(companyId).update({
                         inventory: items,
                         updatedAt: nowIso
                     });
 
-                    const existingSnap = await db.collection('spare_parts').where('companyId', '==', companyObj.id).get();
+                    const existingSnap = await db.collection('spare_parts').where('companyId', '==', companyId).get();
                     const batch = db.batch();
                     const activeDocIds = new Set(normalizedDocs.map(d => d.id));
 
@@ -1326,7 +1377,7 @@
 
         async function clearCompanyInventory() {
             if (!activeInventoryCompanyId) return;
-            const companyObj = adminUsersCache.find(u => u.id === activeInventoryCompanyId);
+            const companyObj = getCompanyTargetById(activeInventoryCompanyId);
             if (!companyObj) return;
 
             const currentItems = getCompanyInventoryArray(companyObj);
@@ -1349,23 +1400,27 @@
         function renderCompanyInventoryTable() {
             const tbody = document.getElementById('comp-inv-tbody');
             const countBadge = document.getElementById('comp-inv-item-count');
+            const totalQtyEl = document.getElementById('comp-inv-total-qty');
             const grandTotalEl = document.getElementById('comp-inv-grand-total');
             if (!tbody || !activeInventoryCompanyId) return;
 
-            const companyObj = adminUsersCache.find(u => u.id === activeInventoryCompanyId);
+            const companyObj = getCompanyTargetById(activeInventoryCompanyId);
             if (!companyObj) return;
             const defaultCompanyName = `${companyObj.firstName || ''} ${companyObj.lastName || ''}`.trim() || 'Unnamed Company';
             const items = getCompanyInventoryArray(companyObj);
 
             const term = (document.getElementById('comp-inv-search-input')?.value || '').toLowerCase().trim();
             let grandTotal = 0;
+            let totalStockUnits = 0;
             items.forEach(item => {
                 const price = parseNumericValue(item.unitPriceJOD);
                 const qty = parseNumericValue(item.stockQty);
                 grandTotal += price * qty;
+                totalStockUnits += qty;
             });
 
             if (countBadge) countBadge.innerText = `${items.length} item${items.length === 1 ? '' : 's'}`;
+            if (totalQtyEl) totalQtyEl.innerText = `${items.length.toLocaleString()} item${items.length === 1 ? '' : 's'} (${totalStockUnits.toLocaleString()} units)`;
             if (grandTotalEl) grandTotalEl.innerText = `${grandTotal.toFixed(2)} JOD`;
 
             const indexedItems = items
@@ -1391,20 +1446,20 @@
 
                 return `
                     <tr class="hover:bg-blue-600/5 transition">
-                        <td class="p-1 min-w-[130px]"><input type="text" value="${escapeHtmlAttr(rowCompName)}" onchange="updateCompanyInventoryCell(${idx}, 'companyName', this.value)" class="${cellInputCls} font-semibold"></td>
-                        <td class="p-1 min-w-[90px]"><input type="text" value="${escapeHtmlAttr(item.partId || '')}" onchange="updateCompanyInventoryCell(${idx}, 'partId', this.value)" class="${cellInputCls} font-mono text-cyan-400"></td>
+                        <td class="p-1 min-w-[115px]"><input type="text" value="${escapeHtmlAttr(rowCompName)}" onchange="updateCompanyInventoryCell(${idx}, 'companyName', this.value)" class="${cellInputCls} font-semibold"></td>
+                        <td class="p-1 min-w-[85px]"><input type="text" value="${escapeHtmlAttr(item.partId || '')}" onchange="updateCompanyInventoryCell(${idx}, 'partId', this.value)" class="${cellInputCls} font-mono text-cyan-400"></td>
                         <td class="p-1 min-w-[125px]"><input type="text" value="${escapeHtmlAttr(item.categoryEn || '')}" onchange="updateCompanyInventoryCell(${idx}, 'categoryEn', this.value)" class="${cellInputCls}"></td>
                         <td class="p-1 min-w-[125px]"><input type="text" dir="rtl" value="${escapeHtmlAttr(item.categoryAr || '')}" onchange="updateCompanyInventoryCell(${idx}, 'categoryAr', this.value)" class="${cellInputCls} text-end"></td>
-                        <td class="p-1 min-w-[130px]"><input type="text" value="${escapeHtmlAttr(item.partNumber || '')}" onchange="updateCompanyInventoryCell(${idx}, 'partNumber', this.value)" class="${cellInputCls} font-mono text-amber-400 font-bold"></td>
+                        <td class="p-1 min-w-[125px]"><input type="text" value="${escapeHtmlAttr(item.partNumber || '')}" onchange="updateCompanyInventoryCell(${idx}, 'partNumber', this.value)" class="${cellInputCls} font-mono text-amber-400 font-bold"></td>
                         <td class="p-1 min-w-[180px]"><input type="text" value="${escapeHtmlAttr(item.partNameEn || '')}" onchange="updateCompanyInventoryCell(${idx}, 'partNameEn', this.value)" class="${cellInputCls}"></td>
-                        <td class="p-1 min-w-[105px]"><input type="text" value="${escapeHtmlAttr(item.grade || '')}" onchange="updateCompanyInventoryCell(${idx}, 'grade', this.value)" class="${cellInputCls}"></td>
-                        <td class="p-1 min-w-[100px]"><input type="text" value="${escapeHtmlAttr(item.carMaker || '')}" onchange="updateCompanyInventoryCell(${idx}, 'carMaker', this.value)" class="${cellInputCls}"></td>
+                        <td class="p-1 min-w-[100px]"><input type="text" value="${escapeHtmlAttr(item.grade || '')}" onchange="updateCompanyInventoryCell(${idx}, 'grade', this.value)" class="${cellInputCls}"></td>
+                        <td class="p-1 min-w-[95px]"><input type="text" value="${escapeHtmlAttr(item.carMaker || '')}" onchange="updateCompanyInventoryCell(${idx}, 'carMaker', this.value)" class="${cellInputCls}"></td>
                         <td class="p-1 min-w-[105px]"><input type="text" value="${escapeHtmlAttr(item.carModel || '')}" onchange="updateCompanyInventoryCell(${idx}, 'carModel', this.value)" class="${cellInputCls}"></td>
-                        <td class="p-1 min-w-[80px]"><input type="text" value="${escapeHtmlAttr(item.makeYear || '')}" onchange="updateCompanyInventoryCell(${idx}, 'makeYear', this.value)" class="${cellInputCls} font-mono"></td>
+                        <td class="p-1 min-w-[75px]"><input type="text" value="${escapeHtmlAttr(item.makeYear || '')}" onchange="updateCompanyInventoryCell(${idx}, 'makeYear', this.value)" class="${cellInputCls} font-mono"></td>
                         <td class="p-1 min-w-[145px]"><input type="text" maxlength="17" value="${escapeHtmlAttr(item.vinNumber || '')}" onchange="updateCompanyInventoryCell(${idx}, 'vinNumber', this.value)" class="${cellInputCls} font-mono uppercase"></td>
-                        <td class="p-1 min-w-[95px]"><input type="number" step="0.01" min="0" value="${unitPrice}" onchange="updateCompanyInventoryCell(${idx}, 'unitPriceJOD', this.value)" class="${cellInputCls} font-mono text-end"></td>
-                        <td class="p-1 min-w-[80px]"><input type="number" step="1" min="0" value="${stockQty}" onchange="updateCompanyInventoryCell(${idx}, 'stockQty', this.value)" class="${cellInputCls} font-mono text-end font-bold text-blue-300"></td>
-                        <td class="p-1.5 min-w-[105px] text-end font-mono font-extrabold text-emerald-400 whitespace-nowrap" id="comp-inv-row-total-${idx}">${rowTotal.toFixed(2)}</td>
+                        <td class="p-1 min-w-[90px]"><input type="number" step="0.01" min="0" value="${unitPrice}" onchange="updateCompanyInventoryCell(${idx}, 'unitPriceJOD', this.value)" class="${cellInputCls} font-mono text-end"></td>
+                        <td class="p-1 min-w-[75px]"><input type="number" step="1" min="0" value="${stockQty}" onchange="updateCompanyInventoryCell(${idx}, 'stockQty', this.value)" class="${cellInputCls} font-mono text-end font-bold text-blue-300"></td>
+                        <td class="p-1.5 min-w-[100px] text-end font-mono font-extrabold text-emerald-400 whitespace-nowrap" id="comp-inv-row-total-${idx}">${rowTotal.toFixed(2)}</td>
                         <td class="p-1 text-center">
                             <button type="button" onclick="deleteCompanyInventoryRow(${idx})" title="Remove Row" class="px-2 py-1 rounded text-red-400 hover:bg-red-500/20 cursor-pointer transition">
                                 <i class="fa-solid fa-trash-can text-[10px]"></i>
@@ -1417,7 +1472,7 @@
 
         async function updateCompanyInventoryCell(rowIndex, field, rawValue) {
             if (!activeInventoryCompanyId) return;
-            const companyObj = adminUsersCache.find(u => u.id === activeInventoryCompanyId);
+            const companyObj = getCompanyTargetById(activeInventoryCompanyId);
             if (!companyObj || !Array.isArray(companyObj.inventory) || !companyObj.inventory[rowIndex]) return;
 
             if (field === 'unitPriceJOD' || field === 'stockQty') {
@@ -1432,9 +1487,14 @@
             if (rowCell) rowCell.innerText = rowTotal.toFixed(2);
 
             let grandTotal = 0;
+            let totalStockUnits = 0;
             companyObj.inventory.forEach(it => {
-                grandTotal += parseNumericValue(it.unitPriceJOD) * parseNumericValue(it.stockQty);
+                const qty = parseNumericValue(it.stockQty);
+                grandTotal += parseNumericValue(it.unitPriceJOD) * qty;
+                totalStockUnits += qty;
             });
+            const totalQtyEl = document.getElementById('comp-inv-total-qty');
+            if (totalQtyEl) totalQtyEl.innerText = `${companyObj.inventory.length.toLocaleString()} item${companyObj.inventory.length === 1 ? '' : 's'} (${totalStockUnits.toLocaleString()} units)`;
             const grandTotalEl = document.getElementById('comp-inv-grand-total');
             if (grandTotalEl) grandTotalEl.innerText = `${grandTotal.toFixed(2)} JOD`;
 
@@ -1443,13 +1503,13 @@
 
         async function addEmptyCompanyInventoryRow() {
             if (!activeInventoryCompanyId) return;
-            const companyObj = adminUsersCache.find(u => u.id === activeInventoryCompanyId);
+            const companyObj = getCompanyTargetById(activeInventoryCompanyId);
             if (!companyObj) return;
             const companyName = `${companyObj.firstName || ''} ${companyObj.lastName || ''}`.trim() || 'Unnamed Company';
             const items = getCompanyInventoryArray(companyObj);
             items.push({
                 companyName,
-                partId: `PRT-${String(items.length + 1).padStart(4, '0')}`,
+                partId: `PRT-${String(items.length + 1).padStart(3, '0')}`,
                 categoryEn: 'Brake Pads',
                 categoryAr: 'بطانات الفرامل',
                 partNumber: '',
@@ -1468,7 +1528,7 @@
 
         async function deleteCompanyInventoryRow(rowIndex) {
             if (!activeInventoryCompanyId) return;
-            const companyObj = adminUsersCache.find(u => u.id === activeInventoryCompanyId);
+            const companyObj = getCompanyTargetById(activeInventoryCompanyId);
             if (!companyObj || !Array.isArray(companyObj.inventory)) return;
             companyObj.inventory.splice(rowIndex, 1);
             renderCompanyInventoryTable();
@@ -1477,14 +1537,14 @@
         }
 
         function downloadCompanyInventoryCsvTemplate() {
-            const companyObj = adminUsersCache.find(u => u.id === activeInventoryCompanyId);
+            const companyObj = getCompanyTargetById(activeInventoryCompanyId);
             const companyName = companyObj
                 ? (`${companyObj.firstName || ''} ${companyObj.lastName || ''}`.trim() || 'Amman Auto Parts Co.')
                 : 'Amman Auto Parts Co.';
 
             const sampleRows = [
-                [companyName, 'PRT-1001', 'Brake Pads', 'بطانات الفرامل', '04465-33471', 'Front Ceramic Brake Pads', 'Genuine', 'Toyota', 'Camry', '2023', '1HGCR2F83HA001234', '48.00', '24', '1152.00'],
-                [companyName, 'PRT-1002', 'Oil Filters', 'فلتر الزيت', '90915-YZZD2', 'Spin-On Engine Oil Filter', 'OEM', 'Toyota', 'Land Cruiser', '2024', 'JTMHY7AJ5R4009876', '8.50', '140', '1190.00']
+                [companyName, 'PRT-001', 'Brake Pads', 'بطانات الفرامل', '04465-33471', 'Front Ceramic Brake Pads', 'Genuine', 'Toyota', 'Camry', '2023', '1HGCR2F83HA001234', '48.00', '24', '1152.00'],
+                [companyName, 'PRT-002', 'Oil Filters', 'فلتر الزيت', '90915-YZZD2', 'Spin-On Engine Oil Filter', 'OEM', 'Toyota', 'Land Cruiser', '2024', 'JTMHY7AJ5R4009876', '8.50', '140', '1190.00']
             ];
             downloadCSVFile('Spare_jo_Company_Inventory_Template.csv', COMPANY_INVENTORY_CSV_HEADERS, sampleRows);
         }
@@ -1548,7 +1608,7 @@
             event.target.value = '';
             if (!file || !activeInventoryCompanyId) return;
 
-            const companyObj = adminUsersCache.find(u => u.id === activeInventoryCompanyId);
+            const companyObj = getCompanyTargetById(activeInventoryCompanyId);
             if (!companyObj) return;
             const defaultCompanyName = `${companyObj.firstName || ''} ${companyObj.lastName || ''}`.trim() || 'Unnamed Company';
 
@@ -1585,7 +1645,7 @@
                     const stockQty = parseNumericValue(cols[idxStockQty]);
                     return {
                         companyName: cols[idxCompName] || defaultCompanyName,
-                        partId: cols[idxPartId] || `PRT-${String(idx + 1).padStart(4, '0')}`,
+                        partId: cols[idxPartId] || `PRT-${String(idx + 1).padStart(3, '0')}`,
                         categoryEn: cols[idxCatEn] || '',
                         categoryAr: cols[idxCatAr] || '',
                         partNumber: cols[idxPartNum] || '',
@@ -1611,7 +1671,7 @@
 
         function exportCompanyInventoryCsv() {
             if (!activeInventoryCompanyId) return;
-            const companyObj = adminUsersCache.find(u => u.id === activeInventoryCompanyId);
+            const companyObj = getCompanyTargetById(activeInventoryCompanyId);
             if (!companyObj) return;
 
             const companyName = `${companyObj.firstName || ''} ${companyObj.lastName || ''}`.trim() || 'Company';
@@ -2112,7 +2172,10 @@
         function isUserVerified(u) { return u.verificationStatus === 'verified' || u.verified === true; }
 
         function viewCompanyCrDocument(userId) {
-            const userObj = adminUsersCache.find(u => u.id === userId);
+            const currentLoggedUid = loggedInUser?.id || loggedInUser?.uid || auth?.currentUser?.uid;
+            const userObj = (loggedInUser && currentLoggedUid === userId)
+                ? loggedInUser
+                : adminUsersCache.find(u => u.id === userId);
             if (!userObj || !userObj.crDocumentData) return;
             const win = window.open();
             if (win) win.document.write(`<iframe src="${userObj.crDocumentData}" style="border:0; width:100%; height:100%;"></iframe>`);
@@ -3171,6 +3234,9 @@
 
         function showHomeView() {
             currentView = 'home';
+            if (!document.getElementById('company-inventory-modal') || document.getElementById('company-inventory-modal').style.display !== 'flex') {
+                activeInventoryCompanyId = null;
+            }
             trackSectionVisit('Marketplace Home');
             setMainContainerLayout('default');
             document.getElementById('main-content').innerHTML = getHomeViewHTML();
@@ -3262,9 +3328,10 @@
                 const cred = await auth.createUserWithEmailAndPassword(email, pass);
                 const firstName = accountType === 'customer' ? document.getElementById('reg-firstname').value : document.getElementById('reg-company-name').value;
                 const lastName = accountType === 'customer' ? document.getElementById('reg-lastname').value : '';
-                const userData = { uid: cred.user.uid, type: accountType, firstName, lastName, email, phone: document.getElementById('reg-phone').value, verified: false, verificationStatus: 'pending', lastActivity: 'Account Registration', createdAt: new Date().toISOString() };
+                const userData = { id: cred.user.uid, uid: cred.user.uid, type: accountType, firstName, lastName, email, phone: document.getElementById('reg-phone').value, verified: false, verificationStatus: 'pending', lastActivity: 'Account Registration', createdAt: new Date().toISOString() };
                 if (accountType === 'company') {
                     userData.crNumber = document.getElementById('reg-cr-number')?.value.trim() || '';
+                    userData.inventory = [];
                     const crFile = document.getElementById('reg-cr-file')?.files?.[0];
                     if (crFile) {
                         userData.crDocumentName = crFile.name;
@@ -3273,7 +3340,9 @@
                 }
                 await db.collection('users').doc(cred.user.uid).set(userData);
                 loggedInUser = userData;
-                closeAuthModal(); showHomeView();
+                closeAuthModal();
+                if (accountType === 'company') showUserProfileView();
+                else showHomeView();
                 showToast('Account created!', 'تم إنشاء الحساب!', 'success');
             } catch (e) { showToast(e.message, '', 'error'); }
         }
@@ -3284,8 +3353,12 @@
             try {
                 const cred = await auth.signInWithEmailAndPassword(document.getElementById('signin-email').value, document.getElementById('signin-pass').value);
                 const docSnap = await db.collection('users').doc(cred.user.uid).get();
-                loggedInUser = docSnap.exists ? docSnap.data() : { email: cred.user.email, firstName: cred.user.email.split('@')[0], type: accountType };
-                closeAuthModal(); showHomeView();
+                loggedInUser = docSnap.exists
+                    ? { id: cred.user.uid, uid: cred.user.uid, ...docSnap.data() }
+                    : { id: cred.user.uid, uid: cred.user.uid, email: cred.user.email, firstName: cred.user.email.split('@')[0], type: accountType };
+                closeAuthModal();
+                if (String(loggedInUser.type || accountType).toLowerCase() === 'company') showUserProfileView();
+                else showHomeView();
                 showToast('Signed in!', 'تم تسجيل الدخول!', 'success');
             } catch (e) { showToast(e.message, '', 'error'); }
         }
@@ -3394,274 +3467,479 @@
                     </div>
 
                     <div class="space-y-1">
-                        <h3 class="font-bold text-white text-sm" data-en="5. Contact Us" data-ar="5. اتصل بنا">5. Contact Us</h3>
-                        <p class="text-gray-300" data-en="If you have questions about this policy or wish to exercise your privacy rights, contact us via email at Spare.jo@outlook.com or through our official WhatsApp support channel." data-ar="إذا كانت لديكم أسئلة حول هذه السياسة أو كنتم ترغبون في ممارسة حقوق الخصوصية الخاصة بكم، تواصلوا معنا عبر البريد الإلكتروني Spare.jo@outlook.com أو من خلال قناة دعم واتساب الرسمية الخاصة بنا.">
-                            If you have questions about this policy or wish to exercise your privacy rights, contact us via email at <a href="mailto:Spare.jo@outlook.com" class="text-blue-400 hover:underline">Spare.jo@outlook.com</a> or through our official <a href="https://wa.me/962795115122" target="_blank" class="text-emerald-400 hover:underline">WhatsApp support channel</a>.
+                        <h3 class="font-bold text-white text-sm" data-en="5. Sharing Your Information" data-ar="5. مشاركة معلوماتكم">5. Sharing Your Information</h3>
+                        <p class="text-gray-300" data-en="We do not sell, rent, or trade your personal data. We share data strictly with Marketplace Counterparties (to fulfill parts quotes or deliveries), Essential Service Providers (hosting & cloud databases), and Legal Authorities when required under the laws of the Hashemite Kingdom of Jordan." data-ar="نحن لا نبيع أو نؤجر أو نتاجر ببياناتكم الشخصية. نشارك البيانات حصرياً مع الأطراف المقابلة في السوق (لتنفيذ عروض أسعار القطع أو التوصيل)، ومزودي الخدمات الأساسيين (الاستضافة وقواعد البيانات السحابية)، والسلطات القانونية عند الاقتضاء بموجب قوانين المملكة الأردنية الهاشمية.">
+                            We do not sell, rent, or trade your personal data. We share data strictly with Marketplace Counterparties (to fulfill parts quotes or deliveries), Essential Service Providers (hosting & cloud databases), and Legal Authorities when required under the laws of the Hashemite Kingdom of Jordan.
+                        </p>
+                    </div>
+
+                    <div class="space-y-1">
+                        <h3 class="font-bold text-white text-sm" data-en="6. Data Retention and Security" data-ar="6. الاحتفاظ بالبيانات وأمنها">6. Data Retention and Security</h3>
+                        <p class="text-gray-300" data-en="We implement industry-standard encryption and access controls to safeguard your data. Personal information is retained only as long as your account remains active or as required by Jordanian commercial and tax regulations." data-ar="نطبق معايير التشفير وضوابط الوصول المتعارف عليها لحماية بياناتكم. يتم الاحتفاظ بالمعلومات الشخصية فقط طالما بقي حسابكم نشطاً أو وفقاً لما تقتضيه الأنظمة التجارية والضريبية الأردنية.">
+                            We implement industry-standard encryption and access controls to safeguard your data. Personal information is retained only as long as your account remains active or as required by Jordanian commercial and tax regulations.
+                        </p>
+                    </div>
+
+                    <div class="space-y-1">
+                        <h3 class="font-bold text-white text-sm" data-en="7. Your Privacy Rights" data-ar="7. حقوق الخصوصية الخاصة بكم">7. Your Privacy Rights</h3>
+                        <p class="text-gray-300" data-en="Under applicable Jordanian data protection standards, you have the right to access, correct, or request deletion of your personal data at any time through your account profile or by contacting us." data-ar="بموجب معايير حماية البيانات الأردنية المعمول بها، يحق لكم الوصول إلى بياناتكم الشخصية أو تصحيحها أو طلب حذفها في أي وقت من خلال ملفكم الشخصي أو بالتواصل معنا.">
+                            Under applicable Jordanian data protection standards, you have the right to access, correct, or request deletion of your personal data at any time through your account profile or by contacting us.
+                        </p>
+                    </div>
+
+                    <div class="space-y-1">
+                        <h3 class="font-bold text-white text-sm" data-en="8. Contact Us" data-ar="8. اتصل بنا">8. Contact Us</h3>
+                        <p class="text-gray-300">
+                            <span data-en="For privacy inquiries or data requests, contact our Data Protection Officer at" data-ar="للاستفسارات المتعلقة بالخصوصية أو طلبات البيانات، تواصل مع مسؤول حماية البيانات عبر">For privacy inquiries or data requests, contact our Data Protection Officer at</span>
+                            <a href="mailto:support@spare.jo" class="text-blue-400 hover:underline font-semibold">support@spare.jo</a>
+                            <span data-en="or via WhatsApp at +962 79 511 5122." data-ar="أو عبر واتساب على الرقم +962 79 511 5122.">or via WhatsApp at +962 79 511 5122.</span>
                         </p>
                     </div>
                 </div>
             `;
-            renderFooterPageWrapper('Privacy Policy', 'سياسة الخصوصية', 'Data Protection & Compliance', 'حماية البيانات والخصوصية', 'fa-solid fa-user-shield', html);
+            renderFooterPageWrapper('Privacy Policy', 'سياسة الخصوصية', 'Legal & Data Protection', 'الشؤون القانونية وحماية البيانات', 'fa-solid fa-user-shield', html);
         }
 
         function showTermsView() {
             const html = `
-                <div class="space-y-4 text-xs">
-                    <div class="space-y-1.5">
-                        <h3 class="font-extrabold text-blue-400 text-sm" data-en="1. Scope of Marketplace Service" data-ar="1. نطاق خدمات المنصة">1. Scope of Marketplace Service</h3>
-                        <p class="text-gray-300" data-en="Spare.jo acts as a digital discovery, price-comparison, and B2B/B2C/C2C connection platform for automotive spare parts in Jordan. Unless explicitly stated, Spare.jo does not manufacture parts; inventory is listed and fulfilled by registered suppliers, importers, and individual sellers." data-ar="تعمل منصة Spare.jo كمنصة رقمية للبحث ومقارنة الأسعار والربط بين البائعين والمشترين لقطع غيار السيارات في الأردن. يتم توفير المخزون وتنفيذ الطلبات من قبل الموردين والمستوردين والبائعين المسجلين.">
-                            Spare.jo acts as a digital discovery, price-comparison, and B2B/B2C/C2C connection platform for automotive spare parts in Jordan. Unless explicitly stated, Spare.jo does not manufacture parts; inventory is listed and fulfilled by registered suppliers, importers, and individual sellers.
+                <div class="space-y-4 text-xs leading-relaxed">
+                    <div class="text-blue-400 font-semibold text-xs border-b border-blue-900/40 pb-2.5" data-en="Effective Date: November 2, 2026 | Jurisdiction: Hashemite Kingdom of Jordan" data-ar="تاريخ السريان: 2 تشرين الثاني 2026 | الاختصاص القضائي: المملكة الأردنية الهاشمية">
+                        Effective Date: November 2, 2026 | Jurisdiction: Hashemite Kingdom of Jordan
+                    </div>
+
+                    <div class="space-y-1">
+                        <h3 class="font-bold text-white text-sm" data-en="1. Acceptance of Terms" data-ar="1. قبول الشروط">1. Acceptance of Terms</h3>
+                        <p class="text-gray-300" data-en="By accessing or using Spare.jo, registering an account, or submitting spare parts inquiries, you agree to be bound by these Terms & Conditions and all applicable laws of the Hashemite Kingdom of Jordan." data-ar="من خلال الوصول إلى Spare.jo أو استخدامه، أو تسجيل حساب، أو إرسال استفسارات قطع الغيار، فإنك توافق على الالتزام بهذه الشروط والأحكام وجميع القوانين المعمول بها في المملكة الأردنية الهاشمية.">
+                            By accessing or using Spare.jo, registering an account, or submitting spare parts inquiries, you agree to be bound by these Terms & Conditions and all applicable laws of the Hashemite Kingdom of Jordan.
                         </p>
                     </div>
 
-                    <div class="space-y-1.5">
-                        <h3 class="font-extrabold text-blue-400 text-sm" data-en="2. Part Compatibility & Fitment Verification" data-ar="2. التحقق من توافق وملاءمة القطع">2. Part Compatibility & Fitment Verification</h3>
-                        <p class="text-gray-300" data-en="While our VIN decoder and OEM cross-reference tools provide high-accuracy matching, buyers and installing technicians remain responsible for confirming physical fitment, part grade (Genuine, OEM, or Aftermarket), and model-year specifications prior to installation." data-ar="على الرغم من الدقة العالية لأدوات فك تشفير رقم الهيكل ومطابقة الأرقام التسلسلية، يبقى المشتري والفني المختص مسؤولين عن التأكد من المطابقة الفعلية وفئة القطعة ومواصفات سنة الصنع قبل التركيب.">
-                            While our VIN decoder and OEM cross-reference tools provide high-accuracy matching, buyers and installing technicians remain responsible for confirming physical fitment, part grade (Genuine, OEM, or Aftermarket), and model-year specifications prior to installation.
+                    <div class="space-y-1">
+                        <h3 class="font-bold text-white text-sm" data-en="2. Account Registration & Commercial Verification" data-ar="2. تسجيل الحساب والتحقق التجاري">2. Account Registration & Commercial Verification</h3>
+                        <p class="text-gray-300" data-en="Users may register as Individual Customers (B2C/C2C) or Commercial Entities (B2B). Company accounts must provide a valid Jordanian Commercial Registration (CR) certificate and accurate business contact details. Spare.jo reserves the right to suspend unverified or fraudulent accounts." data-ar="يمكن للمستخدمين التسجيل كعملاء أفراد (B2C/C2C) أو كمنشآت تجارية (B2B). يجب على حسابات الشركات تقديم شهادة سجل تجاري أردني سارية المفعول وتفاصيل اتصال تجارية دقيقة. تحتفظ Spare.jo بالحق في تعليق الحسابات غير الموثقة أو الاحتيالية.">
+                            Users may register as Individual Customers (B2C/C2C) or Commercial Entities (B2B). Company accounts must provide a valid Jordanian Commercial Registration (CR) certificate and accurate business contact details. Spare.jo reserves the right to suspend unverified or fraudulent accounts.
                         </p>
                     </div>
 
-                    <div class="space-y-1.5">
-                        <h3 class="font-extrabold text-blue-400 text-sm" data-en="3. B2B Company Accounts & CR Validity" data-ar="3. حسابات الشركات وصلاحية السجل التجاري">3. B2B Company Accounts & CR Validity</h3>
-                        <p class="text-gray-300" data-en="Commercial accounts must maintain an active, valid Jordanian Commercial Registration (CR). Spare.jo reserves the right to suspend or restrict B2B vendor privileges if a company's CR expires or if counterfeit parts are misrepresented as Genuine/OEM." data-ar="يجب على الحسابات التجارية الحفاظ على سجل تجاري أردني ساري المفعول. تحتفظ Spare.jo بالحق في تعليق أو تقييد صلاحيات الحساب التجاري في حال انتهاء السجل التجاري أو عرض قطع مقلدة على أنها أصلية.">
-                            Commercial accounts must maintain an active, valid Jordanian Commercial Registration (CR). Spare.jo reserves the right to suspend or restrict B2B vendor privileges if a company's CR expires or if counterfeit parts are misrepresented as Genuine/OEM.
+                    <div class="space-y-1">
+                        <h3 class="font-bold text-white text-sm" data-en="3. Part Fitment, Grades & Pricing Accuracy" data-ar="3. مطابقة القطع ودرجات الجودة ودقة الأسعار">3. Part Fitment, Grades & Pricing Accuracy</h3>
+                        <p class="text-gray-300" data-en="All prices listed on Spare.jo are quoted in Jordanian Dinars (JOD). Sellers must clearly classify spare parts as Genuine (Agency), OEM, or Aftermarket. Buyers are advised to confirm 17-digit VIN compatibility with the supplier prior to finalizing payment." data-ar="جميع الأسعار المعروضة على Spare.jo مقومة بالدينار الأردني (JOD). يجب على البائعين تصنيف قطع الغيار بوضوح كـ أصلي (وكالة) أو OEM أو بديل تجاري. يُنصح المشترون بتأكيد توافق رقم الهيكل (17 خانة) مع المورد قبل إتمام الدفع.">
+                            All prices listed on Spare.jo are quoted in Jordanian Dinars (JOD). Sellers must clearly classify spare parts as Genuine (Agency), OEM, or Aftermarket. Buyers are advised to confirm 17-digit VIN compatibility with the supplier prior to finalizing payment.
                         </p>
                     </div>
 
-                    <div class="space-y-1.5">
-                        <h3 class="font-extrabold text-blue-400 text-sm" data-en="4. Pricing & Governing Law" data-ar="4. التسعير والقانون الواجب التطبيق">4. Pricing & Governing Law</h3>
-                        <p class="text-gray-300" data-en="All listed prices are denominated in Jordanian Dinars (JOD). These Terms & Conditions are governed by and construed in accordance with the laws of the Hashemite Kingdom of Jordan." data-ar="تُعرض جميع الأسعار بالدينار الأردني (JOD). تخضع هذه الشروط والأحكام وتُفسر وفقاً لقوانين المملكة الأردنية الهاشمية.">
-                            All listed prices are denominated in Jordanian Dinars (JOD). These Terms & Conditions are governed by and construed in accordance with the laws of the Hashemite Kingdom of Jordan.
+                    <div class="space-y-1">
+                        <h3 class="font-bold text-white text-sm" data-en="4. Returns, Warranties & Dispute Resolution" data-ar="4. الإرجاع والضمانات وتسوية النزاعات">4. Returns, Warranties & Dispute Resolution</h3>
+                        <p class="text-gray-300" data-en="Electrical parts, sensors, and opened OEM packaging are subject to individual supplier inspection and return policies. Any commercial disputes arising out of transactions conducted through the platform shall be governed by the laws and courts of Amman, Jordan." data-ar="تخضع القطع الكهربائية والحساسات والعبوات الأصلية المفتوحة لسياسات الفحص والإرجاع الخاصة بكل مورد. تخضع أي نزاعات تجارية تنشأ عن المعاملات التي تتم عبر المنصة لقوانين ومحاكم عمّان، الأردن.">
+                            Electrical parts, sensors, and opened OEM packaging are subject to individual supplier inspection and return policies. Any commercial disputes arising out of transactions conducted through the platform shall be governed by the laws and courts of Amman, Jordan.
                         </p>
                     </div>
                 </div>
             `;
-            renderFooterPageWrapper('Terms & Conditions', 'الشروط والأحكام', 'Marketplace Agreement', 'اتفاقية استخدام المنصة', 'fa-solid fa-file-signature', html);
+            renderFooterPageWrapper('Terms & Conditions', 'الشروط والأحكام', 'Platform Agreement', 'اتفاقية استخدام المنصة', 'fa-solid fa-file-contract', html);
         }
 
         function showSupportView() {
             const html = `
-                <div class="space-y-4 text-xs">
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <a href="https://wa.me/962795115122" target="_blank" rel="noopener noreferrer" class="p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 transition flex items-center space-x-3 rtl:space-x-reverse">
-                            <div class="w-10 h-10 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center text-lg shrink-0"><i class="fa-brands fa-whatsapp"></i></div>
-                            <div>
-                                <div class="font-extrabold text-emerald-400 text-xs" data-en="Live WhatsApp Help Desk" data-ar="الدعم المباشر عبر واتساب">Live WhatsApp Help Desk</div>
-                                <div class="text-[11px] text-gray-300 font-mono mt-0.5">+962 79 511 5122</div>
+                <div class="space-y-4">
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div class="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 flex items-center justify-between gap-3">
+                            <div class="space-y-1">
+                                <div class="text-xs font-extrabold text-emerald-400" data-en="Instant WhatsApp Parts Desk" data-ar="مكتب دعم القطع الفوري عبر واتساب">Instant WhatsApp Parts Desk</div>
+                                <p class="text-[11px] text-gray-300" data-en="Need help decoding a VIN or finding a rare part? Chat directly with our technical team." data-ar="هل تحتاج مساعدة في فك رقم الهيكل أو إيجاد قطعة نادرة؟ تواصل مباشرة مع فريقنا الفني.">Need help decoding a VIN or finding a rare part? Chat directly with our technical team.</p>
                             </div>
-                        </a>
-                        <a href="mailto:Spare.jo@outlook.com" class="p-4 rounded-xl border border-blue-500/40 bg-blue-600/10 hover:bg-blue-600/20 transition flex items-center space-x-3 rtl:space-x-reverse">
-                            <div class="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center text-base shrink-0"><i class="fa-solid fa-envelope"></i></div>
-                            <div>
-                                <div class="font-extrabold text-blue-400 text-xs" data-en="Email Technical & B2B Support" data-ar="البريد الإلكتروني للدعم الفني والشركات">Email Technical & B2B Support</div>
-                                <div class="text-[11px] text-gray-300 mt-0.5">Spare.jo@outlook.com</div>
+                            <a href="https://wa.me/962795115122" target="_blank" rel="noopener noreferrer" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl shrink-0 flex items-center space-x-1.5 rtl:space-x-reverse shadow-md transition">
+                                <i class="fa-brands fa-whatsapp text-sm"></i>
+                                <span data-en="Chat" data-ar="محادثة">Chat</span>
+                            </a>
+                        </div>
+
+                        <div class="p-4 rounded-xl border border-blue-500/30 bg-blue-600/10 flex items-center justify-between gap-3">
+                            <div class="space-y-1">
+                                <div class="text-xs font-extrabold text-blue-400" data-en="B2B Onboarding & CR Support" data-ar="دعم تسجيل الشركات والسجل التجاري">B2B Onboarding & CR Support</div>
+                                <p class="text-[11px] text-gray-300" data-en="Assistance with company registration, inventory bulk uploads, and CR verification." data-ar="مساعدة في تسجيل الشركات، رفع المخزون، وتوثيق السجل التجاري.">Assistance with company registration, inventory bulk uploads, and CR verification.</p>
                             </div>
-                        </a>
+                            <a href="mailto:support@spare.jo" class="px-3.5 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shrink-0 flex items-center space-x-1.5 rtl:space-x-reverse shadow-md transition">
+                                <i class="fa-regular fa-envelope"></i>
+                                <span data-en="Email" data-ar="بريد">Email</span>
+                            </a>
+                        </div>
                     </div>
 
-                    <div class="space-y-2.5 pt-1">
-                        <h3 class="font-extrabold uppercase tracking-wider text-blue-400 text-xs" data-en="Frequently Asked Questions (FAQ)" data-ar="الأسئلة الشائعة">Frequently Asked Questions (FAQ)</h3>
-
+                    <div class="space-y-2.5">
+                        <h3 class="text-xs font-extrabold uppercase tracking-wider text-blue-400" data-en="Frequently Asked Questions (FAQ)" data-ar="الأسئلة الشائعة">Frequently Asked Questions (FAQ)</h3>
+                        
                         <div class="p-3.5 rounded-xl border border-blue-900/40 bg-blue-950/20 space-y-1">
-                            <div class="font-bold text-white" data-en="Q: Where can I find my vehicle's 17-digit VIN (Chassis Number)?" data-ar="س: أين أجد رقم الهيكل (VIN) المكون من 17 خانة؟">Q: Where can I find my vehicle's 17-digit VIN (Chassis Number)?</div>
-                            <p class="text-[11px] text-gray-400" data-en="You can find it on your Jordanian vehicle registration license (الرخصة), on the lower corner of the front windshield (driver side), or inside the driver-side door jamb sticker. You can also snap a photo of it directly using our camera icon in the search bar." data-ar="تجد رقم الهيكل على رخصة اقتناء المركبة الأردنية، أو أسفل الزجاج الأمامي من جهة السائق، أو على ملصق باب السائق. يمكنك أيضاً تصويره مباشرة عبر أيقونة الكاميرا في شريط البحث.">You can find it on your Jordanian vehicle registration license (الرخصة), on the lower corner of the front windshield (driver side), or inside the driver-side door jamb sticker. You can also snap a photo of it directly using our camera icon in the search bar.</p>
+                            <div class="font-bold text-xs text-white" data-en="Q: Where can I find my vehicle's 17-digit VIN (Chassis Number)?" data-ar="س: أين أجد رقم الهيكل (VIN) المكون من 17 خانة؟">Q: Where can I find my vehicle's 17-digit VIN (Chassis Number)?</div>
+                            <p class="text-[11px] text-gray-400" data-en="Your VIN is printed on your Jordanian vehicle license (الرخصة), on the lower-left corner of the front windshield, and inside the driver-side door jamb. You can also snap a photo of it using our camera icon in the search bar." data-ar="يوجد رقم الهيكل مطبوعاً على رخصة المركبة الأردنية، وفي الزاوية السفلية اليسرى من الزجاج الأمامي، وعلى إطار باب السائق. يمكنك أيضاً تصويره باستخدام أيقونة الكاميرا في شريط البحث.">Your VIN is printed on your Jordanian vehicle license (الرخصة), on the lower-left corner of the front windshield, and inside the driver-side door jamb. You can also snap a photo of it using our camera icon in the search bar.</p>
                         </div>
 
                         <div class="p-3.5 rounded-xl border border-blue-900/40 bg-blue-950/20 space-y-1">
-                            <div class="font-bold text-white" data-en="Q: How do B2B workshops and importers get verified?" data-ar="س: كيف يتم توثيق حسابات الورش والمستوردين (B2B)؟">Q: How do B2B workshops and importers get verified?</div>
-                            <p class="text-[11px] text-gray-400" data-en="Register a Company Account and upload a clear copy of your Commercial Registration (CR) certificate. Our compliance team verifies your CR number and validity within 1 business day." data-ar="قم بإنشاء حساب شركة وارفع نسخة واضحة من شهادة السجل التجاري (CR). يقوم فريقنا بمراجعة وتوثيق الحساب خلال يوم عمل واحد.">Register a Company Account and upload a clear copy of your Commercial Registration (CR) certificate. Our compliance team verifies your CR number and validity within 1 business day.</p>
+                            <div class="font-bold text-xs text-white" data-en="Q: What is the difference between Genuine, OEM, and Aftermarket parts?" data-ar="س: ما الفرق بين القطع الأصلية (Genuine) و OEM والبديل التجاري (Aftermarket)؟">Q: What is the difference between Genuine, OEM, and Aftermarket parts?</div>
+                            <p class="text-[11px] text-gray-400" data-en="Genuine parts come in the carmaker's branded box (e.g., Toyota, Hyundai). OEM parts are manufactured by the exact same factory supplier (e.g., Denso, Bosch, Mobis) without the automaker's logo at a lower cost. Aftermarket parts are compatible replacements made by third-party brands." data-ar="القطع الأصلية (Genuine) تأتي في عبوة الشركة الصانعة للسيارة. قطع OEM تصنع من قبل نفس المصنع المورد للوكالة (مثل Denso أو Bosch أو Mobis) بدون شعار الوكالة وبسعر أقل. القطع البديلة (Aftermarket) هي بدائل متوافقة من شركات مستقلة.">Genuine parts come in the carmaker's branded box (e.g., Toyota, Hyundai). OEM parts are manufactured by the exact same factory supplier (e.g., Denso, Bosch, Mobis) without the automaker's logo at a lower cost. Aftermarket parts are compatible replacements made by third-party brands.</p>
                         </div>
 
                         <div class="p-3.5 rounded-xl border border-blue-900/40 bg-blue-950/20 space-y-1">
-                            <div class="font-bold text-white" data-en="Q: What is the difference between Genuine, OEM, and Aftermarket?" data-ar="س: ما الفرق بين القطع الأصلية (Genuine) و OEM والبدائل التجارية (Aftermarket)؟">Q: What is the difference between Genuine, OEM, and Aftermarket?</div>
-                            <p class="text-[11px] text-gray-400" data-en="Genuine parts carry the car manufacturer's branded packaging; OEM parts are produced by the exact same factory supplier without the automaker logo at lower cost; Aftermarket parts are third-party replacements engineered to fit your vehicle." data-ar="القطع الأصلية (Genuine) تأتي بعبوة الوكالة؛ وقطع OEM تُصنّع من نفس المصنع المزود للوكالة بدون شعار الشركة بسعر أقل؛ أما القطع التجارية (Aftermarket) فهي بدائل مصنعة من شركات مستقلة مطابقة للمواصفات.">Genuine parts carry the car manufacturer's branded packaging; OEM parts are produced by the exact same factory supplier without the automaker logo at lower cost; Aftermarket parts are third-party replacements engineered to fit your vehicle.</p>
+                            <div class="font-bold text-xs text-white" data-en="Q: How long does Company Account (B2B) verification take?" data-ar="س: كم يستغرق توثيق حساب الشركة (B2B)؟">Q: How long does Company Account (B2B) verification take?</div>
+                            <p class="text-[11px] text-gray-400" data-en="Once you upload a valid Commercial Registration (CR) copy during registration, our operations team typically reviews and verifies your business account within 2 to 4 business hours." data-ar="بمجرد رفع نسخة سارية من السجل التجاري (CR) أثناء التسجيل، يقوم فريق العمليات لدينا بمراجعة وتوثيق حساب شركتك خلال ساعتين إلى 4 ساعات عمل.">Once you upload a valid Commercial Registration (CR) copy during registration, our operations team typically reviews and verifies your business account within 2 to 4 business hours.</p>
                         </div>
                     </div>
                 </div>
             `;
-            renderFooterPageWrapper('Support & Help Center', 'الدعم والمساعدة', 'Customer & Vendor Assistance', 'مركز مساعدة العملاء والموردين', 'fa-solid fa-headset', html);
+            renderFooterPageWrapper('Support & Help Center', 'الدعم والمساعدة', 'Customer & B2B Assistance', 'مساعدة العملاء والشركات', 'fa-solid fa-headset', html);
         }
 
         function showSitemapView() {
-            const categoriesLinks = popularCategoriesData.map(c => `
-                <button type="button" onclick="searchByCategory('${c.en.replace(/'/g, "\\'")}', '${c.ar.replace(/'/g, "\\'")}')" class="text-start px-2.5 py-1.5 rounded-lg border border-blue-900/30 hover:border-blue-500/50 hover:bg-blue-600/10 text-[11px] text-gray-300 hover:text-blue-400 transition cursor-pointer flex items-center space-x-1.5 rtl:space-x-reverse truncate">
+            const catLinks = popularCategoriesData.map(c => `
+                <button type="button" onclick="searchByCategory('${c.en.replace(/'/g, "\\'")}', '${c.ar.replace(/'/g, "\\'")}')" class="text-start px-2.5 py-1.5 rounded-lg border border-blue-900/30 hover:border-blue-500/60 hover:bg-blue-600/10 text-[11px] text-gray-300 hover:text-blue-400 transition cursor-pointer flex items-center space-x-1.5 rtl:space-x-reverse truncate">
                     <span>${c.icon}</span>
                     <span class="truncate" data-en="${c.en}" data-ar="${c.ar}">${c.en}</span>
                 </button>
             `).join('');
 
             const html = `
-                <div class="space-y-5 text-xs">
-                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <div class="p-4 rounded-xl border border-blue-900/40 bg-blue-950/20 space-y-2">
-                            <h3 class="font-extrabold text-blue-400 uppercase tracking-wider text-[11px]" data-en="Marketplace & Search" data-ar="المتجر وأدوات البحث">Marketplace & Search</h3>
-                            <ul class="space-y-1.5 text-gray-300">
-                                <li><a href="#" onclick="showHomeView(); return false;" class="hover:text-blue-400 transition flex items-center gap-2"><i class="fa-solid fa-house text-[10px] text-blue-400"></i><span data-en="Home — Spare.jo Marketplace" data-ar="الرئيسية — سوق Spare.jo">Home — Spare.jo Marketplace</span></a></li>
-                                <li><a href="#" onclick="showHomeView(); switchSearchTab('vin'); return false;" class="hover:text-blue-400 transition flex items-center gap-2"><i class="fa-solid fa-barcode text-[10px] text-blue-400"></i><span data-en="Search by 17-Digit VIN / OCR" data-ar="البحث برقم الهيكل (VIN)">Search by 17-Digit VIN / OCR</span></a></li>
-                                <li><a href="#" onclick="showHomeView(); switchSearchTab('model'); return false;" class="hover:text-blue-400 transition flex items-center gap-2"><i class="fa-solid fa-car text-[10px] text-blue-400"></i><span data-en="Search by Vehicle Make & Model" data-ar="البحث حسب الصانع والطراز">Search by Vehicle Make & Model</span></a></li>
-                                <li><a href="#" onclick="showHomeView(); switchSearchTab('serial'); return false;" class="hover:text-blue-400 transition flex items-center gap-2"><i class="fa-solid fa-hashtag text-[10px] text-blue-400"></i><span data-en="Search by OEM / Part Serial #" data-ar="البحث برقم القطعة التسلسلي">Search by OEM / Part Serial #</span></a></li>
+                <div class="space-y-5">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div class="p-4 rounded-xl border border-blue-900/40 bg-blue-950/20 space-y-2.5">
+                            <h3 class="text-xs font-extrabold uppercase tracking-wider text-blue-400 flex items-center space-x-2 rtl:space-x-reverse">
+                                <i class="fa-solid fa-magnifying-glass"></i>
+                                <span data-en="Marketplace Search" data-ar="بحث المتجر">Marketplace Search</span>
+                            </h3>
+                            <ul class="space-y-1.5 text-xs">
+                                <li><a href="#" onclick="activeSearchTab='vin'; showHomeView(); return false;" class="text-gray-300 hover:text-blue-400 hover:underline" data-en="• Search by 17-Digit VIN" data-ar="• البحث برقم الهيكل (VIN)">• Search by 17-Digit VIN</a></li>
+                                <li><a href="#" onclick="activeSearchTab='model'; showHomeView(); return false;" class="text-gray-300 hover:text-blue-400 hover:underline" data-en="• Search by Car Make & Model" data-ar="• البحث حسب صانع وطراز المركبة">• Search by Car Make & Model</a></li>
+                                <li><a href="#" onclick="activeSearchTab='serial'; showHomeView(); return false;" class="text-gray-300 hover:text-blue-400 hover:underline" data-en="• Search by OEM / Part Serial #" data-ar="• البحث برقم القطعة التسلسلي">• Search by OEM / Part Serial #</a></li>
+                                <li><a href="#" onclick="isGridVisible=true; showHomeView(); return false;" class="text-gray-300 hover:text-blue-400 hover:underline" data-en="• Browse All 30 Part Categories" data-ar="• تصفح جميع أقسام القطع الـ 30">• Browse All 30 Part Categories</a></li>
                             </ul>
                         </div>
 
-                        <div class="p-4 rounded-xl border border-blue-900/40 bg-blue-950/20 space-y-2">
-                            <h3 class="font-extrabold text-amber-400 uppercase tracking-wider text-[11px]" data-en="Accounts & Portals" data-ar="الحسابات والبوابات">Accounts & Portals</h3>
-                            <ul class="space-y-1.5 text-gray-300">
-                                <li><a href="#" onclick="showAccountSelectionView(); return false;" class="hover:text-amber-400 transition flex items-center gap-2"><i class="fa-solid fa-building text-[10px] text-amber-400"></i><span data-en="B2B Company Registration & Login" data-ar="تسجيل ودخول الشركات">B2B Company Registration & Login</span></a></li>
-                                <li><a href="#" onclick="showAccountSelectionView(); return false;" class="hover:text-amber-400 transition flex items-center gap-2"><i class="fa-solid fa-user text-[10px] text-amber-400"></i><span data-en="Customer Registration & Login" data-ar="تسجيل ودخول العملاء">Customer Registration & Login</span></a></li>
-                                <li><a href="#" onclick="handleAdminButtonAction(); return false;" class="hover:text-amber-400 transition flex items-center gap-2"><i class="fa-solid fa-shield-halved text-[10px] text-amber-400"></i><span data-en="Platform Admin Console" data-ar="لوحة تحكم الإدارة">Platform Admin Console</span></a></li>
+                        <div class="p-4 rounded-xl border border-blue-900/40 bg-blue-950/20 space-y-2.5">
+                            <h3 class="text-xs font-extrabold uppercase tracking-wider text-emerald-400 flex items-center space-x-2 rtl:space-x-reverse">
+                                <i class="fa-solid fa-users"></i>
+                                <span data-en="Accounts & Portals" data-ar="الحسابات والبوابات">Accounts & Portals</span>
+                            </h3>
+                            <ul class="space-y-1.5 text-xs">
+                                <li><a href="#" onclick="showAccountSelectionView(); return false;" class="text-gray-300 hover:text-blue-400 hover:underline" data-en="• Customer Sign In / Sign Up" data-ar="• تسجيل دخول / إنشاء حساب عميل">• Customer Sign In / Sign Up</a></li>
+                                <li><a href="#" onclick="showAccountSelectionView(); return false;" class="text-gray-300 hover:text-blue-400 hover:underline" data-en="• B2B Company Registration" data-ar="• تسجيل حساب شركة (B2B)">• B2B Company Registration</a></li>
+                                <li><a href="#" onclick="handleProfileButtonAction(); return false;" class="text-gray-300 hover:text-blue-400 hover:underline" data-en="• User Profile & Settings" data-ar="• الملف الشخصي والإعدادات">• User Profile & Settings</a></li>
+                                <li><a href="#" onclick="handleAdminButtonAction(); return false;" class="text-gray-300 hover:text-amber-400 hover:underline" data-en="• Admin Operations Console" data-ar="• لوحة تحكم الإدارة">• Admin Operations Console</a></li>
                             </ul>
                         </div>
 
-                        <div class="p-4 rounded-xl border border-blue-900/40 bg-blue-950/20 space-y-2">
-                            <h3 class="font-extrabold text-emerald-400 uppercase tracking-wider text-[11px]" data-en="Corporate & Legal" data-ar="معلومات الشركة والسياسات">Corporate & Legal</h3>
-                            <ul class="space-y-1.5 text-gray-300">
-                                <li><a href="#" onclick="showAboutView(); return false;" class="hover:text-emerald-400 transition flex items-center gap-2"><i class="fa-solid fa-circle-info text-[10px] text-emerald-400"></i><span data-en="About Spare.jo" data-ar="عن Spare.jo">About Spare.jo</span></a></li>
-                                <li><a href="#" onclick="showPrivacyView(); return false;" class="hover:text-emerald-400 transition flex items-center gap-2"><i class="fa-solid fa-user-shield text-[10px] text-emerald-400"></i><span data-en="Privacy & Cookies Policy" data-ar="سياسة الخصوصية">Privacy & Cookies Policy</span></a></li>
-                                <li><a href="#" onclick="showTermsView(); return false;" class="hover:text-emerald-400 transition flex items-center gap-2"><i class="fa-solid fa-file-signature text-[10px] text-emerald-400"></i><span data-en="Terms & Conditions" data-ar="الشروط والأحكام">Terms & Conditions</span></a></li>
-                                <li><a href="#" onclick="showSupportView(); return false;" class="hover:text-emerald-400 transition flex items-center gap-2"><i class="fa-solid fa-headset text-[10px] text-emerald-400"></i><span data-en="Support & FAQs" data-ar="الدعم والأسئلة الشائعة">Support & FAQs</span></a></li>
-                                <li><a href="#" onclick="showContactView(); return false;" class="hover:text-emerald-400 transition flex items-center gap-2"><i class="fa-solid fa-paper-plane text-[10px] text-emerald-400"></i><span data-en="Contact Us" data-ar="اتصل بنا">Contact Us</span></a></li>
+                        <div class="p-4 rounded-xl border border-blue-900/40 bg-blue-950/20 space-y-2.5">
+                            <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-400 flex items-center space-x-2 rtl:space-x-reverse">
+                                <i class="fa-solid fa-building"></i>
+                                <span data-en="Company & Legal" data-ar="الشركة والشؤون القانونية">Company & Legal</span>
+                            </h3>
+                            <ul class="space-y-1.5 text-xs">
+                                <li><a href="#" onclick="showAboutView(); return false;" class="text-gray-300 hover:text-blue-400 hover:underline" data-en="• About Spare.jo" data-ar="• عن Spare.jo">• About Spare.jo</a></li>
+                                <li><a href="#" onclick="showPrivacyView(); return false;" class="text-gray-300 hover:text-blue-400 hover:underline" data-en="• Privacy & Cookies Policy" data-ar="• سياسة الخصوصية وملفات الارتباط">• Privacy & Cookies Policy</a></li>
+                                <li><a href="#" onclick="showTermsView(); return false;" class="text-gray-300 hover:text-blue-400 hover:underline" data-en="• Terms & Conditions" data-ar="• الشروط والأحكام">• Terms & Conditions</a></li>
+                                <li><a href="#" onclick="showSupportView(); return false;" class="text-gray-300 hover:text-blue-400 hover:underline" data-en="• Support & FAQ" data-ar="• الدعم والأسئلة الشائعة">• Support & FAQ</a></li>
+                                <li><a href="#" onclick="showContactView(); return false;" class="text-gray-300 hover:text-blue-400 hover:underline" data-en="• Contact Us" data-ar="• اتصل بنا">• Contact Us</a></li>
                             </ul>
                         </div>
                     </div>
 
                     <div class="space-y-2">
-                        <h3 class="font-extrabold text-blue-400 uppercase tracking-wider text-[11px]" data-en="All 30 Spare Parts Categories" data-ar="جميع تصنيفات قطع الغيار (30 تصنيف)">All 30 Spare Parts Categories</h3>
+                        <h3 class="text-xs font-extrabold uppercase tracking-wider text-blue-400" data-en="Direct Spare Parts Category Directory (30 Categories)" data-ar="دليل أقسام قطع الغيار المباشر (30 قسماً)">Direct Spare Parts Category Directory (30 Categories)</h3>
                         <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
-                            ${categoriesLinks}
+                            ${catLinks}
                         </div>
                     </div>
                 </div>
             `;
-            renderFooterPageWrapper('Site Map', 'خريطة الموقع', 'Platform Directory', 'دليل صفحات المنصة', 'fa-solid fa-sitemap', html);
+            renderFooterPageWrapper('Site Map', 'خريطة الموقع', 'Platform Navigation Directory', 'دليل التنقل في المنصة', 'fa-solid fa-sitemap', html);
         }
 
         function handleContactFormSubmit(event) {
             event.preventDefault();
-            const name = document.getElementById('contact-sender-name')?.value.trim();
-            const email = document.getElementById('contact-sender-email')?.value.trim();
-            const subject = document.getElementById('contact-sender-subject')?.value.trim();
-            if (!name || !email) return;
-            showToast(`Thank you ${name}! Your inquiry ("${subject || 'General'}") has been logged.`, `شكراً لك ${name}! تم استلام رسالتك بنجاح.`, 'success');
+            const name = document.getElementById('contact-name')?.value.trim();
+            const email = document.getElementById('contact-email')?.value.trim();
+            const subject = document.getElementById('contact-subject')?.value.trim();
+            const msg = document.getElementById('contact-message')?.value.trim();
+            if (!name || !email || !msg) return;
+            showToast(`Thank you ${name}! Your inquiry ("${subject || 'General'}") has been logged. Our team will reply shortly.`, `شكراً لك ${name}! تم استلام رسالتك وسيتواصل معك فريقنا قريباً.`, 'success');
             event.target.reset();
         }
 
         function showContactView() {
             const html = `
-                <div class="grid grid-cols-1 md:grid-cols-12 gap-5 text-xs">
-                    <div class="md:col-span-5 space-y-3">
-                        <h3 class="font-extrabold text-blue-400 text-sm" data-en="Reach Our Amman Team" data-ar="تواصل مع فريقنا في عمّان">Reach Our Amman Team</h3>
-                        <p class="text-[11px] text-gray-400 leading-relaxed" data-en="Whether you are an importer looking to onboard your inventory via CSV, a workshop needing bulk sourcing, or a driver with a question, we are here to help." data-ar="سواء كنت مستورداً ترغب برفع مخزونك، أو ورشة صيانة، أو سائقاً لديك استفسار، فريقنا جاهز لخدمتك.">
-                            Whether you are an importer looking to onboard your inventory via CSV, a workshop needing bulk sourcing, or a driver with a question, we are here to help.
-                        </p>
-
-                        <div class="space-y-2 pt-1">
-                            <div class="p-3 rounded-xl border border-blue-900/40 bg-blue-950/20 flex items-center space-x-3 rtl:space-x-reverse">
-                                <i class="fa-solid fa-location-dot text-blue-400 text-sm w-4 text-center"></i>
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                    <div class="lg:col-span-5 space-y-3">
+                        <div class="p-4 rounded-xl border border-blue-900/40 bg-blue-950/20 space-y-3">
+                            <h3 class="text-xs font-extrabold uppercase tracking-wider text-blue-400" data-en="Headquarters & Direct Channels" data-ar="المقر الرئيسي وقنوات التواصل المباشر">Headquarters & Direct Channels</h3>
+                            
+                            <div class="flex items-start space-x-3 rtl:space-x-reverse text-xs">
+                                <div class="w-8 h-8 rounded-lg bg-blue-600/20 text-blue-400 flex items-center justify-center shrink-0 mt-0.5"><i class="fa-solid fa-location-dot"></i></div>
                                 <div>
-                                    <div class="font-bold text-white" data-en="Headquarters" data-ar="المقر الرئيسي">Headquarters</div>
-                                    <div class="text-[11px] text-gray-400" data-en="Amman, Hashemite Kingdom of Jordan" data-ar="عمّان، المملكة الأردنية الهاشمية">Amman, Hashemite Kingdom of Jordan</div>
+                                    <div class="font-bold text-white" data-en="Location" data-ar="الموقع">Location</div>
+                                    <div class="text-gray-400 text-[11px]" data-en="Amman, Hashemite Kingdom of Jordan" data-ar="عمّان، المملكة الأردنية الهاشمية">Amman, Hashemite Kingdom of Jordan</div>
                                 </div>
                             </div>
 
-                            <a href="https://wa.me/962795115122" target="_blank" rel="noopener noreferrer" class="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15 transition flex items-center space-x-3 rtl:space-x-reverse">
-                                <i class="fa-brands fa-whatsapp text-emerald-400 text-base w-4 text-center"></i>
+                            <div class="flex items-start space-x-3 rtl:space-x-reverse text-xs">
+                                <div class="w-8 h-8 rounded-lg bg-emerald-600/20 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5"><i class="fa-brands fa-whatsapp"></i></div>
                                 <div>
-                                    <div class="font-bold text-emerald-400" data-en="WhatsApp Direct" data-ar="واتساب المباشر">WhatsApp Direct</div>
-                                    <div class="text-[11px] text-gray-300 font-mono">+962 79 511 5122</div>
+                                    <div class="font-bold text-white" data-en="WhatsApp & Phone Support" data-ar="الدعم عبر واتساب والهاتف">WhatsApp & Phone Support</div>
+                                    <a href="https://wa.me/962795115122" target="_blank" rel="noopener noreferrer" dir="ltr" class="text-emerald-400 hover:underline font-mono text-[11px]">+962 79 511 5122</a>
                                 </div>
-                            </a>
+                            </div>
 
-                            <a href="mailto:Spare.jo@outlook.com" class="p-3 rounded-xl border border-blue-900/40 bg-blue-950/20 hover:border-blue-500/50 transition flex items-center space-x-3 rtl:space-x-reverse">
-                                <i class="fa-solid fa-envelope text-blue-400 text-sm w-4 text-center"></i>
+                            <div class="flex items-start space-x-3 rtl:space-x-reverse text-xs">
+                                <div class="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0 mt-0.5"><i class="fa-regular fa-envelope"></i></div>
                                 <div>
                                     <div class="font-bold text-white" data-en="Official Email" data-ar="البريد الإلكتروني الرسمي">Official Email</div>
-                                    <div class="text-[11px] text-blue-400">Spare.jo@outlook.com</div>
+                                    <a href="mailto:support@spare.jo" class="text-blue-400 hover:underline text-[11px]">support@spare.jo</a>
                                 </div>
-                            </a>
+                            </div>
+
+                            <div class="flex items-start space-x-3 rtl:space-x-reverse text-xs">
+                                <div class="w-8 h-8 rounded-lg bg-purple-500/20 text-purple-400 flex items-center justify-center shrink-0 mt-0.5"><i class="fa-regular fa-clock"></i></div>
+                                <div>
+                                    <div class="font-bold text-white" data-en="Working Hours" data-ar="ساعات العمل">Working Hours</div>
+                                    <div class="text-gray-400 text-[11px]" data-en="Saturday – Thursday: 8:30 AM – 6:30 PM (Amman Time)" data-ar="السبت – الخميس: 8:30 صباحاً – 6:30 مساءً (توقيت عمّان)">Saturday – Thursday: 8:30 AM – 6:30 PM (Amman Time)</div>
+                                </div>
+                            </div>
                         </div>
                     </div>
 
-                    <div class="md:col-span-7 p-4 rounded-xl border border-blue-900/40 bg-blue-950/15">
-                        <h3 class="font-extrabold text-white text-sm mb-3" data-en="Send Us a Direct Message" data-ar="أرسل لنا رسالة مباشرة">Send Us a Direct Message</h3>
-                        <form onsubmit="handleContactFormSubmit(event)" class="space-y-3">
+                    <div class="lg:col-span-7">
+                        <form onsubmit="handleContactFormSubmit(event)" class="p-4 rounded-xl border border-blue-900/40 bg-blue-950/20 space-y-3">
+                            <h3 class="text-xs font-extrabold uppercase tracking-wider text-blue-400" data-en="Send Us a Direct Message" data-ar="أرسل لنا رسالة مباشرة">Send Us a Direct Message</h3>
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                 <div>
-                                    <label class="block text-[10px] text-gray-300 font-semibold mb-1" data-en="Full Name / Company" data-ar="الاسم الكامل / الشركة">Full Name / Company</label>
-                                    <input type="text" id="contact-sender-name" required class="custom-input w-full px-3 py-2 border rounded-lg text-xs" placeholder="Ahmad Al-Khatib">
+                                    <label class="block text-[10px] text-gray-400 font-semibold mb-1" data-en="Full Name / Company" data-ar="الاسم الكامل / الشركة">Full Name / Company</label>
+                                    <input type="text" id="contact-name" required class="custom-input w-full px-3 py-2 border rounded-lg text-xs" placeholder="e.g. Ahmad Al-Mansour">
                                 </div>
                                 <div>
-                                    <label class="block text-[10px] text-gray-300 font-semibold mb-1" data-en="Email Address" data-ar="البريد الإلكتروني">Email Address</label>
-                                    <input type="email" id="contact-sender-email" required class="custom-input w-full px-3 py-2 border rounded-lg text-xs" placeholder="name@example.com">
+                                    <label class="block text-[10px] text-gray-400 font-semibold mb-1" data-en="Email Address" data-ar="البريد الإلكتروني">Email Address</label>
+                                    <input type="email" id="contact-email" required class="custom-input w-full px-3 py-2 border rounded-lg text-xs" placeholder="name@example.com">
                                 </div>
                             </div>
                             <div>
-                                <label class="block text-[10px] text-gray-300 font-semibold mb-1" data-en="Subject" data-ar="الموضوع">Subject</label>
-                                <input type="text" id="contact-sender-subject" required class="custom-input w-full px-3 py-2 border rounded-lg text-xs" placeholder="B2B Onboarding / Part Inquiry / Support">
+                                <label class="block text-[10px] text-gray-400 font-semibold mb-1" data-en="Inquiry Topic" data-ar="موضوع الاستفسار">Inquiry Topic</label>
+                                <select id="contact-subject" class="custom-input w-full px-3 py-2 border rounded-lg text-xs">
+                                    <option value="Spare Part Sourcing / VIN Help" data-en="Spare Part Sourcing / VIN Help" data-ar="طلب قطعة غيار / مساعدة برقم الهيكل">Spare Part Sourcing / VIN Help</option>
+                                    <option value="B2B Supplier / Workshop Partnership" data-en="B2B Supplier / Workshop Partnership" data-ar="شراكة موردين / ورش صيانة (B2B)">B2B Supplier / Workshop Partnership</option>
+                                    <option value="Technical Support & Account Verification" data-en="Technical Support & Account Verification" data-ar="الدعم الفني وتوثيق الحسابات">Technical Support & Account Verification</option>
+                                    <option value="Billing & General Feedback" data-en="Billing & General Feedback" data-ar="الفواتير والملاحظات العامة">Billing & General Feedback</option>
+                                </select>
                             </div>
                             <div>
-                                <label class="block text-[10px] text-gray-300 font-semibold mb-1" data-en="Message" data-ar="نص الرسالة">Message</label>
-                                <textarea id="contact-sender-message" rows="3" required class="custom-input w-full px-3 py-2 border rounded-lg text-xs" placeholder="Write your message here..."></textarea>
+                                <label class="block text-[10px] text-gray-400 font-semibold mb-1" data-en="Message" data-ar="الرسالة">Message</label>
+                                <textarea id="contact-message" rows="3" required class="custom-input w-full px-3 py-2 border rounded-lg text-xs" placeholder="Write your message, VIN, or part number here..."></textarea>
                             </div>
-                            <button type="submit" class="w-full py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl text-xs shadow-lg transition cursor-pointer flex items-center justify-center space-x-2 rtl:space-x-reverse">
-                                <i class="fa-solid fa-paper-plane"></i>
-                                <span data-en="Send Message" data-ar="إرسال الرسالة">Send Message</span>
-                            </button>
+                            <div class="flex items-center justify-end">
+                                <button type="submit" class="px-5 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow-md transition cursor-pointer flex items-center space-x-2 rtl:space-x-reverse">
+                                    <i class="fa-solid fa-paper-plane"></i>
+                                    <span data-en="Send Message" data-ar="إرسال الرسالة">Send Message</span>
+                                </button>
+                            </div>
                         </form>
                     </div>
                 </div>
             `;
-            renderFooterPageWrapper('Contact Us', 'اتصل بنا', 'Get in Touch', 'تواصل معنا', 'fa-solid fa-paper-plane', html);
+            renderFooterPageWrapper('Contact Us', 'اتصل بنا', 'Get In Touch', 'تواصل معنا', 'fa-solid fa-envelope-open-text', html);
+        }
+
+        function handleProfileButtonAction(event) {
+            if (event) event.stopPropagation();
+            if (loggedInUser) toggleProfileDropdown();
+            else showAccountSelectionView();
+        }
+        function toggleProfileDropdown() {
+            const dropdown = document.getElementById('profile-dropdown');
+            if (dropdown) dropdown.style.display = (dropdown.style.display === 'none' || dropdown.style.display === '') ? 'block' : 'none';
+        }
+        function closeProfileDropdown() {
+            const dropdown = document.getElementById('profile-dropdown');
+            if (dropdown) dropdown.style.display = 'none';
+        }
+        function selectDropdownOption(option) {
+            closeProfileDropdown();
+            if (option === 'profile') showUserProfileView();
+            else if (option === 'signout') handleSignOut();
+            else if (option === 'delete') handleDeleteAccount();
+        }
+
+        function getCompanyProfileViewHTML(companyObj) {
+            const companyName = `${companyObj.firstName || ''} ${companyObj.lastName || ''}`.trim() || 'Company Profile';
+            const verified = isUserVerified(companyObj);
+            const companyUid = companyObj.id || companyObj.uid || auth?.currentUser?.uid || 'self_company';
+
+            return `
+                <div class="w-full flex flex-col gap-3 min-h-0">
+                    <!-- Top Company Header & CSV Action Buttons -->
+                    <div class="custom-card border border-amber-500/35 rounded-2xl p-4 md:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shrink-0">
+                        <div class="flex items-center space-x-3 rtl:space-x-reverse">
+                            <div class="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-400 text-lg shrink-0">
+                                <i class="fa-solid fa-building"></i>
+                            </div>
+                            <div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <h1 class="text-base md:text-lg font-black tracking-tight">${escapeHtmlAttr(companyName)}</h1>
+                                    <span class="px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${verified ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : 'bg-amber-500/15 text-amber-400 border-amber-500/30'}">${verified ? 'Verified B2B Company' : 'Pending Verification'}</span>
+                                </div>
+                                <p class="text-[11px] text-gray-400">B2B Company Profile & Live Spare Parts Inventory • UID: ${escapeHtmlAttr(companyUid)}</p>
+                            </div>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" onclick="downloadCompanyInventoryCsvTemplate()" class="px-3 py-1.5 custom-card border border-blue-500/40 hover:border-blue-400 text-blue-400 text-xs font-semibold rounded-xl cursor-pointer inline-flex items-center space-x-1.5 rtl:space-x-reverse transition">
+                                <i class="fa-solid fa-file-arrow-down"></i>
+                                <span>Download CSV Template</span>
+                            </button>
+                            <button type="button" onclick="triggerCompanyInventoryUpload()" class="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold rounded-xl cursor-pointer inline-flex items-center space-x-1.5 rtl:space-x-reverse shadow-md transition">
+                                <i class="fa-solid fa-file-arrow-up"></i>
+                                <span>Upload Inventory (CSV)</span>
+                            </button>
+                            <button type="button" onclick="exportCompanyInventoryCsv()" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl cursor-pointer inline-flex items-center space-x-1.5 rtl:space-x-reverse shadow-md transition">
+                                <i class="fa-solid fa-file-export"></i>
+                                <span>Export Inventory (CSV)</span>
+                            </button>
+                            <button type="button" onclick="clearCompanyInventory()" class="px-3.5 py-1.5 bg-red-600/20 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/40 text-xs font-bold rounded-xl cursor-pointer inline-flex items-center space-x-1.5 rtl:space-x-reverse shadow-md transition">
+                                <i class="fa-solid fa-trash-can"></i>
+                                <span>Clear Inventory</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Company Information Summary Grid -->
+                    <div id="company-profile-info-grid" class="custom-card border border-blue-900/40 rounded-2xl p-3.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs shrink-0"></div>
+
+                    <!-- Company Spare Parts Inventory Section -->
+                    <div class="custom-card border border-blue-900/40 rounded-2xl p-4 flex-1 flex flex-col min-h-[300px] space-y-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2 shrink-0">
+                            <div class="flex items-center space-x-2 rtl:space-x-reverse">
+                                <span class="text-xs font-extrabold uppercase tracking-wider text-blue-400"><i class="fa-solid fa-boxes-stacked me-1.5"></i>My Company Spare Parts Inventory (Synced Live to Marketplace)</span>
+                                <span id="comp-inv-item-count" class="px-2 py-0.5 rounded-full bg-blue-600/15 border border-blue-500/30 text-blue-400 text-[10px] font-bold">0 items</span>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <button type="button" onclick="addEmptyCompanyInventoryRow()" class="px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600 text-blue-400 hover:text-white border border-blue-500/40 text-[11px] font-semibold cursor-pointer transition">
+                                    <i class="fa-solid fa-plus me-1"></i>Add Part Row
+                                </button>
+                                <input type="text" id="comp-inv-search-input" onkeyup="renderCompanyInventoryTable()" placeholder="Filter parts by ID, OEM, maker..." class="custom-input px-3 py-1 border rounded-lg text-xs w-52">
+                            </div>
+                        </div>
+
+                        <div class="flex-1 overflow-auto border border-blue-900/40 rounded-xl">
+                            <table class="w-full text-start text-[11px] border-collapse">
+                                <thead class="text-[10px] text-gray-300 uppercase border-b border-blue-900/50 bg-[#0d162c] sticky top-0 z-10">
+                                    <tr>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">Company Name</th>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">Part ID</th>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">Category (EN)</th>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">Category (AR)</th>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">Part Number / OEM #</th>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">Part Name / Description (EN)</th>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">Grade</th>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">Car Maker</th>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">Car Model</th>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">Make Year</th>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">VIN Number (17-Digit)</th>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">Unit Price (JOD)</th>
+                                        <th class="py-2.5 px-2 text-start whitespace-nowrap">Stock Qty</th>
+                                        <th class="py-2.5 px-2 text-end whitespace-nowrap">Total Value (JOD)</th>
+                                        <th class="py-2.5 px-2 text-center whitespace-nowrap">Del</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="comp-inv-tbody" class="divide-y divide-blue-900/25"></tbody>
+                            </table>
+                        </div>
+
+                        <div class="pt-2 border-t border-blue-900/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 shrink-0">
+                            <div class="text-[11px] text-gray-400">
+                                <i class="fa-solid fa-cloud-arrow-up text-emerald-400 me-1"></i>Changes save automatically and appear immediately in customer searches across Spare.jo.
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2.5">
+                                <div class="px-4 py-1.5 rounded-xl bg-blue-500/10 border border-blue-500/40 flex items-center space-x-2 rtl:space-x-reverse">
+                                    <span class="text-xs font-bold text-gray-300">Total Inventory:</span>
+                                    <span id="comp-inv-total-qty" class="text-sm md:text-base font-black text-blue-400 font-mono">0 items</span>
+                                </div>
+                                <div class="px-4 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/40 flex items-center space-x-2 rtl:space-x-reverse">
+                                    <span class="text-xs font-bold text-gray-300">My Total Inventory Value:</span>
+                                    <span id="comp-inv-grand-total" class="text-sm md:text-base font-black text-emerald-400 font-mono">0.00 JOD</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
         }
 
         function showUserProfileView() {
+            if (!loggedInUser) return showAccountSelectionView();
             currentView = 'profile';
+            const isCompany = String(loggedInUser.type || '').toLowerCase() === 'company';
+
+            if (isCompany) {
+                const companyUid = loggedInUser.id || loggedInUser.uid || auth?.currentUser?.uid || 'self_company';
+                loggedInUser.id = companyUid;
+                activeInventoryCompanyId = companyUid;
+                trackSectionVisit('Company Profile & Inventory');
+                setMainContainerLayout('company-profile');
+                document.getElementById('main-content').innerHTML = getCompanyProfileViewHTML(loggedInUser);
+                renderCompanyProfileInfoGrid(loggedInUser);
+                renderCompanyInventoryTable();
+                applyTranslations();
+                return;
+            }
+
             trackSectionVisit('User Profile');
             setMainContainerLayout('default');
             document.getElementById('main-content').innerHTML = `
-                <div class="custom-card border rounded-2xl p-6 max-w-md mx-auto w-full text-center space-y-4">
-                    <h2 class="text-base font-bold">${loggedInUser?.firstName || 'User'} ${loggedInUser?.lastName || ''}</h2>
-                    <p class="text-xs text-gray-400">${loggedInUser?.email || ''}</p>
-                    <button onclick="showHomeView()" class="px-6 py-2 bg-blue-600 text-white text-xs font-semibold rounded-xl cursor-pointer">Back to Home</button>
+                <div class="flex flex-col items-center justify-center max-w-md mx-auto w-full space-y-4">
+                    <div class="custom-card border rounded-2xl p-6 w-full text-start space-y-3">
+                        <h2 class="text-base font-bold">${loggedInUser.firstName || ''} ${loggedInUser.lastName || ''}</h2>
+                        <p class="text-xs text-gray-400">Email: ${loggedInUser.email}</p>
+                        <p class="text-xs text-gray-400">Phone: ${loggedInUser.phone || 'N/A'}</p>
+                        <p class="text-xs text-gray-400">Status: ${isUserVerified(loggedInUser) ? 'Verified' : 'Pending Verification'}</p>
+                    </div>
+                    <button onclick="showHomeView()" class="px-6 py-2 bg-blue-600 text-white text-xs font-semibold rounded-xl cursor-pointer">Back to Marketplace</button>
                 </div>`;
         }
 
+        async function handleSignOut() {
+            if (auth?.currentUser) await updateUserPresenceHeartbeat(auth.currentUser.uid, false, 'Signed Out');
+            if (auth) await auth.signOut();
+            loggedInUser = null;
+            activeInventoryCompanyId = null;
+            updateProfileButtonUI();
+            showHomeView();
+        }
+
+        async function handleDeleteAccount() {
+            if (!confirm('Delete your account permanently?')) return;
+            try {
+                if (auth?.currentUser && db) {
+                    const uid = auth.currentUser.uid;
+                    await db.collection('users').doc(uid).delete();
+                    const partsSnap = await db.collection('spare_parts').where('companyId', '==', uid).get();
+                    const batch = db.batch();
+                    partsSnap.forEach(doc => batch.delete(doc.ref));
+                    await batch.commit();
+                    await auth.currentUser.delete();
+                }
+                loggedInUser = null;
+                activeInventoryCompanyId = null;
+                updateProfileButtonUI();
+                showHomeView();
+            } catch (e) { showToast(e.message, '', 'error'); }
+        }
+
         function updateProfileButtonUI() {
+            const btn = document.getElementById('profile-btn');
             const iconI = document.getElementById('profile-icon-i');
-            const initialsSpan = document.getElementById('profile-initials');
-            if (!iconI || !initialsSpan) return;
+            const initSpan = document.getElementById('profile-initials');
+            if (!btn) return;
             if (loggedInUser) {
-                iconI.style.display = 'none'; initialsSpan.style.display = 'inline';
-                initialsSpan.innerText = (loggedInUser.firstName?.[0] || 'U').toUpperCase();
-                document.getElementById('dropdown-user-name').innerText = loggedInUser.firstName || 'User';
+                const name = loggedInUser.firstName || loggedInUser.email || 'U';
+                iconI.style.display = 'none'; initSpan.style.display = 'inline'; initSpan.innerText = name[0].toUpperCase();
+                document.getElementById('dropdown-user-name').innerText = name;
                 document.getElementById('dropdown-user-email').innerText = loggedInUser.email || '';
             } else {
-                iconI.style.display = 'inline'; initialsSpan.style.display = 'none';
-            }
-        }
-
-        function handleProfileButtonAction(e) {
-            e.stopPropagation();
-            if (!loggedInUser) showAccountSelectionView();
-            else {
-                const dd = document.getElementById('profile-dropdown');
-                dd.style.display = dd.style.display === 'none' ? 'block' : 'none';
-            }
-        }
-
-        async function selectDropdownOption(opt) {
-            document.getElementById('profile-dropdown').style.display = 'none';
-            if (opt === 'profile') showUserProfileView();
-            else if (opt === 'signout') {
-                if (auth) await auth.signOut();
-                loggedInUser = null; updateProfileButtonUI(); showHomeView();
-            } else if (opt === 'delete') {
-                if (confirm('Delete your account?')) {
-                    if (auth?.currentUser && db) {
-                        await db.collection('users').doc(auth.currentUser.uid).delete();
-                        await auth.currentUser.delete();
-                    }
-                    loggedInUser = null; updateProfileButtonUI(); showHomeView();
-                }
+                iconI.style.display = 'inline'; initSpan.style.display = 'none';
             }
         }
 
@@ -3670,7 +3948,21 @@
             const grid = document.getElementById('categories-grid-container');
             const icon = document.getElementById('grid-toggle-icon');
             if (grid) { grid.classList.toggle('hidden', !isGridVisible); grid.classList.toggle('grid', isGridVisible); }
-            if (icon) icon.className = `fa-solid ${isGridVisible ? 'fa-chevron-up' : 'fa-chevron-down'} text-blue-400 text-[10px]`;
+            if (icon) icon.className = isGridVisible ? 'fa-solid fa-chevron-up text-blue-400 text-[10px]' : 'fa-solid fa-chevron-down text-blue-400 text-[10px]';
+        }
+
+        function toggleTheme() {
+            currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
+            localStorage.setItem('spare_theme', currentTheme);
+            applyTheme(currentTheme);
+        }
+
+        function applyTheme(theme) {
+            const body = document.getElementById('app-body');
+            const icon = document.getElementById('theme-icon');
+            if (!body) return;
+            body.className = `${theme} flex flex-col min-h-screen justify-between select-none`;
+            if (icon) icon.className = theme === 'dark' ? 'fa-solid fa-moon' : 'fa-solid fa-sun text-amber-500';
         }
 
         function toggleLanguage() {
@@ -3678,66 +3970,51 @@
             localStorage.setItem('spare_lang', currentLang);
             applyTranslations();
             if (currentView === 'home') renderSearchPane();
-            const searchModal = document.getElementById('customer-search-results-modal');
-            if (searchModal && searchModal.style.display === 'flex') {
-                if (modalSearchMode === 'category') {
-                    populateModalVehicleDropdowns(currentCustomerSearchMatches);
-                } else {
-                    populateModalCategoryDropdown(currentCustomerSearchMatches);
-                }
-                if (isCompareModeActive) openCompareViewInModal();
-                else filterModalSearchResults();
-            }
+            updateClock();
         }
 
         function applyTranslations() {
-            document.documentElement.setAttribute('lang', currentLang);
-            document.documentElement.setAttribute('dir', currentLang === 'ar' ? 'rtl' : 'ltr');
-            document.getElementById('lang-btn').innerText = currentLang === 'en' ? 'العربية' : 'English';
-            document.querySelectorAll('[data-en][data-ar]').forEach(el => {
-                el.innerText = currentLang === 'ar' ? el.getAttribute('data-ar') : el.getAttribute('data-en');
+            document.documentElement.lang = currentLang;
+            document.documentElement.dir = currentLang === 'ar' ? 'rtl' : 'ltr';
+            const langBtn = document.getElementById('lang-btn');
+            if (langBtn) langBtn.innerText = currentLang === 'en' ? 'العربية' : 'English';
+            document.querySelectorAll('[data-en]').forEach(el => {
+                const txt = currentLang === 'ar' ? el.getAttribute('data-ar') : el.getAttribute('data-en');
+                if (txt) el.innerText = txt;
             });
             const refineInput = document.getElementById('modal-search-refine-input');
             if (refineInput) {
                 refineInput.placeholder = currentLang === 'ar'
-                    ? 'تصفية برقم OEM أو المورد...'
+                    ? 'تصفية حسب رقم OEM أو المورد...'
                     : 'Filter by OEM, supplier...';
             }
         }
 
-        function toggleTheme() {
-            currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
-            localStorage.setItem('spare_theme', currentTheme);
-            applyTheme();
-        }
-
-        function applyTheme() {
-            const body = document.getElementById('app-body');
-            const icon = document.getElementById('theme-icon');
-            body.classList.toggle('dark', currentTheme === 'dark');
-            body.classList.toggle('light', currentTheme === 'light');
-            icon.className = currentTheme === 'dark' ? 'fa-solid fa-moon' : 'fa-solid fa-sun text-amber-500';
-        }
-
-        function updateDateTime() {
+        function updateClock() {
             const now = new Date();
             const dEl = document.getElementById('header-date');
             const tEl = document.getElementById('header-time');
-            if (dEl) dEl.innerText = now.toLocaleDateString(currentLang === 'ar' ? 'ar-JO' : 'en-GB', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
-            if (tEl) tEl.innerText = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            if (dEl) dEl.innerText = now.toLocaleDateString(currentLang === 'ar' ? 'ar-JO' : 'en-GB', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Asia/Amman' });
+            if (tEl) tEl.innerText = now.toLocaleTimeString(currentLang === 'ar' ? 'ar-JO' : 'en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true, timeZone: 'Asia/Amman' });
         }
 
         document.addEventListener('click', (e) => {
-            if (!document.getElementById('profile-menu-container')?.contains(e.target)) document.getElementById('profile-dropdown').style.display = 'none';
+            if (!document.getElementById('profile-menu-container')?.contains(e.target)) closeProfileDropdown();
             if (!document.getElementById('admin-actions-menu-container')?.contains(e.target)) closeAdminActionsDropdown();
             if (!document.getElementById('admin-alerts-menu-container')?.contains(e.target)) closeAdminAlertsDropdown();
         });
 
-        document.addEventListener('DOMContentLoaded', () => {
-            applyTheme();
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                closeCustomerSearchResultsModal();
+            }
+        });
+
+        window.addEventListener('DOMContentLoaded', () => {
+            applyTheme(currentTheme);
             showHomeView();
-            updateDateTime();
-            setInterval(updateDateTime, 1000);
+            updateClock();
+            setInterval(updateClock, 1000);
             initFirebaseServices();
         });
     </script>
