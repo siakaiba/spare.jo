@@ -14,6 +14,7 @@
     <script defer src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
     <script defer src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
     <script defer src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
     <style>
 	/* Temporarily hide العربية toggle button */
 #langToggleBtn,
@@ -56,6 +57,24 @@ button[onclick*="setLanguage"] {
         body.light #add-vehicle-modal .text-white,
         body.light #saved-vehicles-modal .text-white,
         body.light #inbox-drawer-modal .text-white,
+<!-- Order QR Zoom Modal -->
+    <div id="order-qr-zoom-modal" onclick="if(event.target===this)closeModal('order-qr-zoom-modal')" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-[80] flex items-center justify-center p-4" style="display:none">
+        <div class="animate-modal-pop custom-card border border-blue-500/40 rounded-2xl p-6 max-w-sm w-full shadow-2xl relative text-center space-y-4">
+            <button type="button" onclick="closeModal('order-qr-zoom-modal')" class="absolute top-4 end-4 text-gray-400 hover:text-white text-sm cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
+            <div class="space-y-1">
+                <h3 id="qr-zoom-order-number" class="text-base font-black font-mono text-blue-400">ORD-</h3>
+                <p id="qr-zoom-meta" class="text-[11px] text-gray-400"></p>
+            </div>
+            <div id="qr-zoom-svg-wrap" class="flex items-center justify-center py-2"></div>
+            <div class="flex items-center justify-center gap-2 pt-1">
+                <button type="button" id="qr-zoom-print-btn" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5">
+                    <i class="fa-solid fa-print"></i><span>Print Receipt</span>
+                </button>
+                <button type="button" onclick="closeModal('order-qr-zoom-modal')" class="px-4 py-2 rounded-xl custom-card border border-blue-900/50 text-gray-300 text-xs font-semibold cursor-pointer">Close</button>
+            </div>
+        </div>
+    </div>
+
         body.light #company-active-inventory-modal .text-white { color:#0f172a!important; }
         body.light #modal-search-table-wrapper thead,
         body.light #modal-search-table-wrapper thead th {
@@ -704,38 +723,24 @@ function generateOrderNumber() {
 
 function buildOrderQrSvg(payload, size = 76) {
     const text = String(payload || '');
-    const modules = 21;
-    let hash = 2166136261;
-    for (let i = 0; i < text.length; i++) {
-        hash ^= text.charCodeAt(i);
-        hash = Math.imul(hash, 16777619);
+    if (typeof qrcode === 'undefined') {
+        return `<div style="width:${size}px;height:${size}px" class="rounded-lg bg-white text-slate-900 p-1 border border-slate-300 flex items-center justify-center text-[9px] font-mono text-center shrink-0">QR</div>`;
     }
-    const grid = Array.from({ length: modules }, () => Array(modules).fill(false));
-    const drawFinder = (r0, c0) => {
-        for (let r = -1; r <= 7; r++) {
-            for (let c = -1; c <= 7; c++) {
-                const rr = r0 + r, cc = c0 + c;
-                if (rr < 0 || cc < 0 || rr >= modules || cc >= modules) continue;
-                const onBorder = r === 0 || r === 6 || c === 0 || c === 6;
-                const onCore = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-                const sep = r === -1 || r === 7 || c === -1 || c === 7;
-                grid[rr][cc] = sep ? false : (onBorder || onCore);
+    const qr = qrcode(0, 'M');
+    qr.addData(text);
+    qr.make();
+    const count = qr.getModuleCount();
+    const quiet = 2;
+    const total = count + quiet * 2;
+    let rects = '';
+    for (let r = 0; r < count; r++) {
+        for (let c = 0; c < count; c++) {
+            if (qr.isDark(r, c)) {
+                rects += `<rect x="${c + quiet}" y="${r + quiet}" width="1" height="1" fill="#0f172a"/>`;
             }
         }
-    };
-    drawFinder(0, 0);
-    drawFinder(0, modules - 7);
-    drawFinder(modules - 7, 0);
-    for (let r = 0; r < modules; r++) {
-        for (let c = 0; c < modules; c++) {
-            if ((r < 8 && c < 8) || (r < 8 && c >= modules - 8) || (r >= modules - 8 && c < 8)) continue;
-            const ch = text.charCodeAt((r * modules + c) % Math.max(1, text.length));
-            grid[r][c] = (((hash >>> ((r + c) % 24)) ^ (ch * 31 + r * 17 + c * 13)) & 1) === 1;
-        }
     }
-    let rects = '';
-    for (let r = 0; r < modules; r++) for (let c = 0; c < modules; c++) if (grid[r][c]) rects += `<rect x="${c}" y="${r}" width="1" height="1" fill="#0f172a"/>`;
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${modules} ${modules}" width="${size}" height="${size}" class="rounded-lg bg-white p-1 border border-slate-300 shrink-0" role="img" aria-label="Order QR Code">${rects}</svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${size}" height="${size}" class="rounded-lg bg-white p-1 border border-slate-300 shrink-0" role="img" aria-label="Order QR Code"><rect width="${total}" height="${total}" fill="#ffffff"/>${rects}</svg>`;
 }
 
 function resolveSupplierForCart(cart) {
@@ -1087,7 +1092,7 @@ async function submitCartOrder(cartId) {
     const orderDoc = {
         id: orderNumber,
         orderNumber,
-        qrPayload: JSON.stringify({ orderNumber, supplier: supplierMeta.supplierName, totalJOD: +total.toFixed(2), items: itemCount, status: 'Submitted' }),
+        qrPayload: `${orderNumber}|${supplierMeta.supplierName}|${total.toFixed(2)}|Submitted`,
         ownerUid: uid,
         ownerName: actorName,
         ownerEmail: loggedInUser.email || auth?.currentUser?.email || '',
@@ -1205,22 +1210,74 @@ function buildOrderInboxCardHTML(o) {
     const status = o.status || 'Submitted';
     const isCompany = loggedInUser && isComp(loggedInUser);
     const unread = isOrderUnreadForCurrentUser(o);
-    const counterparty = isCompany
-        ? `Customer: <strong class="text-white">${esc(o.ownerName || 'Customer')}</strong>${o.ownerPhone ? ` (${esc(o.ownerPhone)})` : ''}`
-        : `Supplier: <strong class="text-white">${esc(o.supplierName || o.cartName || 'Supplier')}</strong>`;
+    const items = Array.isArray(o.items) ? o.items : [];
+    const totalQty = items.length
+        ? items.reduce((s, it) => s + num(it.qty), 0)
+        : num(o.itemCount);
     const isTerminal = ['Cancelled', 'Declined'].includes(status);
-    return `<div class="inbox-order-card p-3.5 rounded-xl border ${unread ? 'border-blue-400/70 bg-blue-600/10 ring-1 ring-blue-500/30' : 'border-blue-900/40 bg-blue-950/20'} space-y-2 text-xs ${isTerminal ? 'opacity-80' : ''}">
+
+    const partyName = isCompany ? (o.ownerName || 'Customer') : (o.supplierName || o.cartName || 'Supplier');
+    const partyPhone = isCompany ? (o.ownerPhone || '') : (o.supplierPhone || '');
+    const partyEmail = isCompany ? (o.ownerEmail || '') : '';
+    const lastNote = [...(Array.isArray(o.history) ? o.history : [])]
+        .reverse()
+        .find(h => h && h.note)?.note || '';
+
+    const itemsRowsHTML = items.length
+        ? `<div class="mt-2 rounded-lg border border-blue-900/35 bg-black/20 overflow-x-auto">
+            <table class="w-full text-[11px] border-collapse">
+                <thead class="text-[9px] uppercase text-gray-400 border-b border-blue-900/30 bg-blue-950/30">
+                    <tr>
+                        <th class="py-1.5 px-2.5 text-start">Part</th>
+                        <th class="py-1.5 px-2 text-start">OEM #</th>
+                        <th class="py-1.5 px-2 text-start">Grade</th>
+                        <th class="py-1.5 px-2 text-start">Vehicle</th>
+                        <th class="py-1.5 px-2 text-end">Qty</th>
+                        <th class="py-1.5 px-2 text-end">Unit</th>
+                        <th class="py-1.5 px-2.5 text-end">Subtotal</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-blue-900/20">
+                    ${items.map(it => {
+                        const qty = num(it.qty);
+                        const unit = num(it.unitPriceJOD);
+                        return `<tr>
+                            <td class="py-1.5 px-2.5 font-semibold text-white">${esc(it.partName || 'Spare Part')}</td>
+                            <td class="py-1.5 px-2 font-mono text-amber-400 whitespace-nowrap">${esc(it.partNumber || '—')}</td>
+                            <td class="py-1.5 px-2 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded border text-[9px] font-bold ${gradeBadgeCls(it.grade)}">${esc(it.grade || 'Standard')}</span></td>
+                            <td class="py-1.5 px-2 text-gray-300 whitespace-nowrap">${esc(it.vehicle || 'Universal')}</td>
+                            <td class="py-1.5 px-2 font-mono text-end text-blue-300">${qty}</td>
+                            <td class="py-1.5 px-2 font-mono text-end text-gray-300">${unit.toFixed(2)}</td>
+                            <td class="py-1.5 px-2.5 font-mono text-end font-bold text-emerald-400">${(qty * unit).toFixed(2)} JOD</td>
+                        </tr>`;
+                    }).join('')}
+                </tbody>
+            </table>
+        </div>`
+        : `<div class="mt-2 text-[11px] text-gray-400 italic">No line-item snapshot stored on this order.</div>`;
+
+    return `<div class="inbox-order-card p-3.5 rounded-xl border ${unread ? 'border-blue-400/70 bg-blue-600/10 ring-1 ring-blue-500/30' : 'border-blue-900/40 bg-blue-950/20'} space-y-2 text-xs ${isTerminal ? 'opacity-85' : ''}">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div class="flex items-start sm:items-center gap-3 min-w-0">
-                ${buildOrderQrSvg(o.qrPayload || `${ordNum}|${o.supplierName}|${o.totalJOD}`, 64)}
-                <div class="min-w-0 space-y-0.5">
+                ${buildOrderQrSvg(o.qrPayload || `${ordNum}|${o.supplierName}|${o.totalJOD}`, 100)}
+                <div class="min-w-0 space-y-1">
                     <div class="flex items-center gap-2 flex-wrap">
                         <span class="font-mono font-extrabold text-blue-400">${esc(ordNum)}</span>
                         ${getStatusBadgeHTML(status)}
                         <span class="px-2 py-0.5 rounded border text-[9px] font-extrabold uppercase ${unread ? 'bg-blue-500 text-white border-blue-400' : 'bg-slate-700/40 text-gray-300 border-slate-500/30'}">${unread ? (currentLang==='ar'?'غير مقروء':'Unread') : (currentLang==='ar'?'مقروء':'Read')}</span>
+                        ${o.cartName ? `<span class="px-2 py-0.5 rounded bg-blue-950/60 border border-blue-800/50 text-[10px] text-gray-300">Cart: <strong>${esc(o.cartName)}</strong></span>` : ''}
                     </div>
-                    <div class="text-[11px] text-gray-300 truncate">${counterparty} • ${num(o.itemCount)} item(s)</div>
-                    <div class="text-[10px] text-gray-400">${o.updatedAt ? new Date(o.updatedAt).toLocaleString() : ''}</div>
+                    <div class="text-[11px] text-gray-300 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span>${isCompany ? 'Customer' : 'Supplier'}: <strong class="text-white">${esc(partyName)}</strong></span>
+                        ${partyPhone ? `<span class="font-mono text-emerald-300"><i class="fa-solid fa-phone text-[9px] me-1"></i>${esc(partyPhone)}</span>` : ''}
+                        ${partyEmail ? `<span class="text-blue-300"><i class="fa-regular fa-envelope text-[9px] me-1"></i>${esc(partyEmail)}</span>` : ''}
+                        <span class="text-gray-400">• ${items.length} line(s), ${totalQty} unit(s)</span>
+                    </div>
+                    <div class="text-[10px] text-gray-400 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        ${o.createdAt ? `<span>Created: ${new Date(o.createdAt).toLocaleString()}</span>` : ''}
+                        ${o.updatedAt ? `<span>Updated: ${new Date(o.updatedAt).toLocaleString()}</span>` : ''}
+                    </div>
+                    ${lastNote ? `<div class="text-[11px] text-amber-300"><i class="fa-solid fa-comment-dots me-1"></i>Note: ${esc(lastNote)}</div>` : ''}
                 </div>
             </div>
             <div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -1230,6 +1287,7 @@ function buildOrderInboxCardHTML(o) {
                 <button type="button" onclick="printCustomerOrderReceipt('${esc(o.id)}')" class="px-2.5 py-1.5 rounded-lg bg-blue-600/15 hover:bg-blue-600 text-blue-400 hover:text-white border border-blue-500/30 text-[11px] font-bold cursor-pointer"><i class="fa-solid fa-qrcode"></i></button>
             </div>
         </div>
+        ${itemsRowsHTML}
         ${renderOrderTimelineHTML(o)}
     </div>`;
 }
