@@ -804,17 +804,18 @@ function applyOrdersSnapshot(docs) {
     const isCompanyUser = loggedInUser && isComp(loggedInUser);
     const myCompName = (fullName(loggedInUser) || '').trim().toLowerCase();
 
-    const parsed = docs.map(normalizeOrderDoc);
+    const unique = new Map();
+    for (const o of docs.map(normalizeOrderDoc)) {
+        if (!uid) continue;
+        const mine = isCompanyUser
+            ? (o.supplierId === uid || (myCompName && String(o.supplierName || '').trim().toLowerCase() === myCompName))
+            : (o.ownerUid === uid);
+        if (mine) unique.set(String(o.id || o.orderNumber), o);
+    }
 
-    inboxOrders = parsed
-        .filter(o => {
-            if (!uid) return false;
-            if (isCompanyUser) {
-                return o.supplierId === uid || (myCompName && String(o.supplierName || '').trim().toLowerCase() === myCompName);
-            }
-            return o.ownerUid === uid;
-        })
-        .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+    inboxOrders = [...unique.values()].sort((a, b) =>
+        String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+    );
 
     try { localStorage.setItem(`spare_orders_${uid}`, JSON.stringify(inboxOrders)); } catch {}
     updateInboxBadges();
@@ -1107,15 +1108,21 @@ async function submitCartOrder(cartId) {
         updatedAt: now
     };
 
+    const addUniqueOrder = (doc) => {
+        const key = String(doc.id || doc.orderNumber);
+        inboxOrders = [doc, ...inboxOrders.filter(x => String(x.id || x.orderNumber) !== key)];
+    };
+
     if (db) {
         try { await db.collection('orders').doc(orderNumber).set(orderDoc); }
         catch (e) {
-            inboxOrders.unshift(orderDoc);
+            addUniqueOrder(orderDoc);
             return showToast('Order saved locally; Firebase sync error: ' + e.message, 'تم حفظ الطلب محلياً؛ خطأ في قاعدة البيانات: ' + e.message, 'error');
         }
     }
 
-    inboxOrders.unshift(orderDoc);
+    addUniqueOrder(orderDoc);
+
     if (isAdminAuthenticated && !adminOrdersCache.some(x => x.id === orderNumber)) adminOrdersCache.unshift(orderDoc);
     try { localStorage.setItem(`spare_orders_${uid}`, JSON.stringify(inboxOrders)); } catch {}
     customerCarts = customerCarts.filter(x => x.id !== cartId);
