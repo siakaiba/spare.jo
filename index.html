@@ -2594,6 +2594,31 @@ async function handleUserSignInSubmit(ev, selectedType = 'customer') {
 
     try {
         const cred = await auth.signInWithEmailAndPassword(email, pass);
+        const uid = cred.user.uid;
+        const snap = db ? await db.collection('users').doc(uid).get() : null;
+        const profile = snap && snap.exists ? snap.data() : null;
+        const actualType = String(profile?.type || selectedType || 'customer').toLowerCase();
+
+        if (profile?.type && actualType !== selectedType) {
+            stopPresence();
+            stopOrdersListener();
+            await auth.signOut();
+            loggedInUser = null;
+            customerCarts = [];
+            inboxOrders = [];
+            updateProfileButtonUI();
+            updateCartBadges();
+
+            const actualLabel = actualType === 'company' ? 'B2B Company / Workshop' : 'Individual / Driver';
+            showToast(
+                `This account is registered as ${actualLabel}. Please sign in under ${actualLabel}.`,
+                `هذا الحساب مسجل كـ ${actualLabel}. يرجى تسجيل الدخول من قسم ${actualLabel}.`,
+                'warning'
+            );
+            showRegistrationView(actualType, 'login');
+            return;
+        }
+
         await hydrateLoggedInUser(cred.user, selectedType);
         showToast('Signed in successfully.', 'تم تسجيل الدخول بنجاح.', 'success');
         showUserProfileView();
@@ -2603,7 +2628,9 @@ async function handleUserSignInSubmit(ev, selectedType = 'customer') {
     } finally {
         if (submitBtn) submitBtn.disabled = false;
     }
-}function showUserProfileView() {
+}
+
+function showUserProfileView() {
     currentView = 'profile';
     if (!loggedInUser) return showAccountSelectionView();
     const uid = loggedInUser.id || loggedInUser.uid || auth?.currentUser?.uid || 'self_company';
